@@ -25,7 +25,7 @@ An Android ARM64 port and launcher for the North American Wii release of **Kirby
 ## Quick Start
 
 ### Option A: Direct Sideload (No PC Build Required)
-1. Download `Kirby-Return-to-Dream-Land-BYOR-v1.2.0.apk` from the [Latest Release](https://github.com/dawoodtogoo2020-code/kirby-return-to-dreamland-android/releases/latest) (zero Nintendo code or assets included).
+1. Download `Kirby-Return-to-Dream-Land-BYOR-v1.2.1.apk` from the [Latest Release](https://github.com/dawoodtogoo2020-code/kirby-return-to-dreamland-android/releases/latest) (zero Nintendo code or assets included).
 2. Install the APK on your Android ARM64 device, open **Kirby Wii Native**, and select your own US `SUKE01` Wii disc dump (`.rvz`, `.iso`, or `.wbfs`).
 3. Runs immediately via ARM64 JIT fallback with the full Kirby launcher, framing fixes, Retroid controls, and CRT shaders — and automatically activates Hybrid Native ARM64 if you later copy a compiled `libkirby_suke01.so` into `Android/data/local.retroid.kirbywii.debug/files/Modules/`.
 

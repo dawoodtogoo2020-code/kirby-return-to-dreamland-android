@@ -24,11 +24,73 @@ index 1cce7d1..b27c4f3 100644
  
    # set this definition to enable power saving mode. Possibly resulting
    # in high latency
+diff --git a/Source/Core/AudioCommon/CubebStream.cpp b/Source/Core/AudioCommon/CubebStream.cpp
+index 0cdf7f3..5133f1a 100644
+--- a/Source/Core/AudioCommon/CubebStream.cpp
++++ b/Source/Core/AudioCommon/CubebStream.cpp
+@@ -15,8 +15,12 @@
+ #include <objbase.h>
+ #endif
+ 
+-// ~10 ms - needs to be at least 240 for surround
++// ~42 ms on Android to absorb stage-transition thread jitter; ~10 ms on desktop
++#ifdef ANDROID
++constexpr u32 BUFFER_SAMPLES = 2048;
++#else
+ constexpr u32 BUFFER_SAMPLES = 512;
++#endif
+ 
+ long CubebStream::DataCallback(cubeb_stream* stream, void* user_data, const void* /*input_buffer*/,
+                                void* output_buffer, long num_frames)
 diff --git a/Source/Core/AudioCommon/Mixer.cpp b/Source/Core/AudioCommon/Mixer.cpp
-index a57b602..d6d5db6 100644
+index a57b602..8f5750b 100644
 --- a/Source/Core/AudioCommon/Mixer.cpp
 +++ b/Source/Core/AudioCommon/Mixer.cpp
-@@ -546,8 +546,6 @@ void Mixer::MixerFifo::Enqueue()
+@@ -75,6 +75,27 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
+   if (!m_mixer->m_config_audio_preserve_pitch && 0 < emulation_speed && emulation_speed != 1.0)
+     in_sample_rate *= emulation_speed;
+ 
++  // Calculate the ideal length of the granule queue.
++  const std::size_t buffer_size_ms = m_mixer->m_config_audio_buffer_ms;
++  const std::size_t buffer_size_samples = std::llround(buffer_size_ms * in_sample_rate / 1000.0);
++
++  // Limit the possible queue sizes to any number between 4 and MAX_GRANULE_QUEUE_SIZE.
++  const std::size_t buffer_size_granules =
++      std::clamp((buffer_size_samples) / (GRANULE_SIZE >> 1), static_cast<std::size_t>(4),
++                 static_cast<std::size_t>(MAX_GRANULE_QUEUE_SIZE));
++
++  // Gentle Dynamic Rate Control (±2.5%) absorbs transition-screen slowdowns and
++  // post-load catch-up bursts smoothly without audible pitch shift or buffer jumps.
++  const std::size_t cur_head = m_queue_head.load(std::memory_order_acquire);
++  const std::size_t cur_tail = m_queue_tail.load(std::memory_order_acquire);
++  const std::size_t cur_queued = (cur_head - cur_tail) & GRANULE_QUEUE_MASK;
++  if (cur_queued > 1 && !m_queue_looping.load(std::memory_order_relaxed))
++  {
++    const double target = static_cast<double>(std::max<std::size_t>(4, buffer_size_granules >> 1));
++    const double error = std::clamp((static_cast<double>(cur_queued) - target) / target, -1.0, 1.0);
++    in_sample_rate *= (1.0 + 0.025 * error);
++  }
++
+   const double base = static_cast<double>(1 << GRANULE_FRAC_BITS);
+   const u32 index_jump = std::lround(base * in_sample_rate / out_sample_rate);
+ 
+@@ -85,15 +106,6 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
+ 
+   const StereoPair volume{m_LVolume.load() / 256.0f, m_RVolume.load() / 256.0f};
+ 
+-  // Calculate the ideal length of the granule queue.
+-  const std::size_t buffer_size_ms = m_mixer->m_config_audio_buffer_ms;
+-  const std::size_t buffer_size_samples = std::llround(buffer_size_ms * in_sample_rate / 1000.0);
+-
+-  // Limit the possible queue sizes to any number between 4 and 64.
+-  const std::size_t buffer_size_granules =
+-      std::clamp((buffer_size_samples) / (GRANULE_SIZE >> 1), static_cast<std::size_t>(4),
+-                 static_cast<std::size_t>(MAX_GRANULE_QUEUE_SIZE));
+-
+   bool fade_audio = m_queue_fading.load(std::memory_order_relaxed);
+ 
+   m_granule_queue_size.store(buffer_size_granules, std::memory_order_relaxed);
+@@ -546,8 +558,6 @@ void Mixer::MixerFifo::Enqueue()
      m_queue[head][i] = m_next_buffer[(i + start_index) & GRANULE_MASK] * GRANULE_WINDOW[i];
  
    m_queue_head.store(next_head, std::memory_order_release);
@@ -37,16 +99,21 @@ index a57b602..d6d5db6 100644
  }
  
  bool Mixer::MixerFifo::Dequeue(Granule* granule)
-@@ -556,42 +554,37 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
+@@ -556,42 +566,40 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
    const std::size_t head = m_queue_head.load(std::memory_order_acquire);
    std::size_t tail = m_queue_tail.load(std::memory_order_acquire);
  
-+  std::size_t queued = (head - tail) & GRANULE_QUEUE_MASK;
-   // Checks to see if the queue has gotten too long.
+-  // Checks to see if the queue has gotten too long.
 -  if (granule_queue_size < ((head - tail) & GRANULE_QUEUE_MASK))
-+  if (granule_queue_size < queued)
++  std::size_t queued = (head - tail) & GRANULE_QUEUE_MASK;
++  // Give generous headroom above target before ever jumping tail so post-transition
++  // catch-up bursts are drained smoothly by Dynamic Rate Control instead of skipping.
++  const std::size_t overflow_limit =
++      std::min<std::size_t>(MAX_GRANULE_QUEUE_SIZE - 4,
++                            std::max<std::size_t>(granule_queue_size * 2, 64));
++  if (overflow_limit < queued)
    {
-     // Jump the playhead to half the queue size behind the head.
+-    // Jump the playhead to half the queue size behind the head.
      const std::size_t gap = (granule_queue_size >> 1) + 1;
      tail = (head - gap) & GRANULE_QUEUE_MASK;
 +    queued = (head - tail) & GRANULE_QUEUE_MASK;
@@ -55,10 +122,10 @@ index a57b602..d6d5db6 100644
 -  // Checks to see if the queue is empty.
 -  std::size_t next_tail = (tail + 1) & GRANULE_QUEUE_MASK;
 -  if (next_tail == head)
-+  // Hysteresis after an underrun (e.g. area load): wait until a few continuous granules
-+  // (~20-30 ms) have refilled before un-muting so sparse loading packets never chatter.
++  // Hysteresis after an underrun (e.g. area load): wait until ~32 ms of continuous audio
++  // has refilled before un-muting so sparse loading packets never chatter or buzz.
 +  const std::size_t resume_threshold =
-+      std::min<std::size_t>(4, std::max<std::size_t>(2, granule_queue_size >> 2));
++      std::min<std::size_t>(8, std::max<std::size_t>(4, granule_queue_size >> 2));
 +  const bool was_underrun = m_queue_looping.load(std::memory_order_relaxed);
 +
 +  if (queued <= 1 || (was_underrun && queued < resume_threshold))
