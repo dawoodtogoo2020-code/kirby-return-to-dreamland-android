@@ -1,0 +1,4 @@
+SUKE01 = Kirby's Return to Dream Land
+SUKP01 = Kirby's Adventure Wii
+SUKJ01 = Hoshi no Kirby Wii
+SUKK01 = Kirby Wii

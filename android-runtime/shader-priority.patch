@@ -1,0 +1,93 @@
+diff --git a/Source/Core/VideoCommon/AsyncShaderCompiler.cpp b/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
+index 83eaa2e..53dc43f 100644
+--- a/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
++++ b/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
+@@ -4,6 +4,9 @@
+ #include "VideoCommon/AsyncShaderCompiler.h"
+ 
+ #include <thread>
++#ifdef ANDROID
++#include <sys/resource.h>
++#endif
+ 
+ #include "Common/Assert.h"
+ #include "Common/Logging/Log.h"
+@@ -206,6 +209,10 @@ void AsyncShaderCompiler::WorkerThreadExit(void* param)
+ void AsyncShaderCompiler::WorkerThreadEntryPoint(void* param)
+ {
+   Common::SetCurrentThreadName("AsyncShaderCompiler Worker");
++#ifdef ANDROID
++  if (m_low_priority.load())
++    setpriority(PRIO_PROCESS, 0, 10);
++#endif
+ 
+   // Initialize worker thread with backend-specific method.
+   if (!WorkerThreadInitWorkerThread(param))
+diff --git a/Source/Core/VideoCommon/AsyncShaderCompiler.h b/Source/Core/VideoCommon/AsyncShaderCompiler.h
+index ffcca0c..55d84ba 100644
+--- a/Source/Core/VideoCommon/AsyncShaderCompiler.h
++++ b/Source/Core/VideoCommon/AsyncShaderCompiler.h
+@@ -59,6 +59,7 @@ public:
+   // Needed because of calling virtual methods in shutdown procedure.
+   bool StartWorkerThreads(u32 num_worker_threads);
+   bool ResizeWorkerThreads(u32 num_worker_threads);
++  void SetWorkerLowPriority(bool low_priority) { m_low_priority.store(low_priority); }
+   bool HasWorkerThreads() const;
+   void StopWorkerThreads();
+ 
+@@ -76,6 +77,7 @@ private:
+ 
+   std::vector<std::thread> m_worker_threads;
+   std::atomic_bool m_worker_thread_start_result{false};
++  std::atomic_bool m_low_priority{false};
+ 
+   // A multimap is used to store the work items. We can't use a priority_queue here, because
+   // there's no way to obtain a non-const reference, which we need for the unique_ptr.
+diff --git a/Source/Core/VideoCommon/ShaderCache.cpp b/Source/Core/VideoCommon/ShaderCache.cpp
+index 565e4f4..9135a7b 100644
+--- a/Source/Core/VideoCommon/ShaderCache.cpp
++++ b/Source/Core/VideoCommon/ShaderCache.cpp
+@@ -56,6 +56,7 @@ bool ShaderCache::Initialize()
+ 
+ void ShaderCache::InitializeShaderCache()
+ {
++  m_async_shader_compiler->SetWorkerLowPriority(false);
+   m_async_shader_compiler->ResizeWorkerThreads(g_ActiveConfig.GetShaderPrecompilerThreads());
+ 
+   // Load shader and UID caches.
+@@ -74,8 +75,11 @@ void ShaderCache::InitializeShaderCache()
+   if (g_ActiveConfig.bWaitForShadersBeforeStarting)
+     WaitForAsyncCompiler();
+ 
+-  // Switch to the runtime shader compiler thread configuration.
+-  m_async_shader_compiler->ResizeWorkerThreads(g_ActiveConfig.GetShaderCompilerThreads());
++  // Switch to the runtime shader compiler thread configuration at lower priority
++  // so background compilation never preempts CPU/video/audio threads during play.
++  m_async_shader_compiler->SetWorkerLowPriority(true);
++  m_async_shader_compiler->StopWorkerThreads();
++  m_async_shader_compiler->StartWorkerThreads(g_ActiveConfig.GetShaderCompilerThreads());
+ }
+ 
+ void ShaderCache::Reload()
+@@ -91,7 +95,9 @@ void ShaderCache::Reload()
+     LoadCaches();
+ 
+   // Switch to the precompiling shader configuration while we rebuild.
+-  m_async_shader_compiler->ResizeWorkerThreads(g_ActiveConfig.GetShaderPrecompilerThreads());
++  m_async_shader_compiler->SetWorkerLowPriority(false);
++  m_async_shader_compiler->StopWorkerThreads();
++  m_async_shader_compiler->StartWorkerThreads(g_ActiveConfig.GetShaderPrecompilerThreads());
+ 
+   // We don't need to explicitly recompile the individual ubershaders here, as the pipelines
+   // UIDs are still be in the map. Therefore, when these are rebuilt, the shaders will also
+@@ -99,7 +105,9 @@ void ShaderCache::Reload()
+   CompileMissingPipelines();
+   if (g_ActiveConfig.bWaitForShadersBeforeStarting)
+     WaitForAsyncCompiler();
+-  m_async_shader_compiler->ResizeWorkerThreads(g_ActiveConfig.GetShaderCompilerThreads());
++  m_async_shader_compiler->SetWorkerLowPriority(true);
++  m_async_shader_compiler->StopWorkerThreads();
++  m_async_shader_compiler->StartWorkerThreads(g_ActiveConfig.GetShaderCompilerThreads());
+ }
+ 
+ void ShaderCache::RetrieveAsyncShaders()

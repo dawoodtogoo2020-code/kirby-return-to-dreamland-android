@@ -1,0 +1,582 @@
+diff --git a/Source/Android/app/build.gradle.kts b/Source/Android/app/build.gradle.kts
+index 0a952a0..5ff3fed 100644
+--- a/Source/Android/app/build.gradle.kts
++++ b/Source/Android/app/build.gradle.kts
+@@ -7,7 +7,7 @@ plugins {
+ @Suppress("UnstableApiUsage")
+ android {
+     compileSdk = 36
+-    ndkVersion = "29.0.14206865"
++    ndkVersion = "28.2.13676358"
+ 
+     buildFeatures {
+         viewBinding = true
+@@ -34,7 +34,7 @@ android {
+     }
+ 
+     defaultConfig {
+-        applicationId = "org.dolphinemu.dolphinemu"
++        applicationId = "local.retroid.kirbywii"
+         minSdk = 24
+         targetSdk = 36
+ 
+@@ -67,7 +67,7 @@ android {
+                 signingConfig = signingConfigs.getByName("release")
+             }
+ 
+-            resValue("string", "app_name_suffixed", "Dolphin Emulator")
++            resValue("string", "app_name_suffixed", "Kirby Wii Native")
+             isMinifyEnabled = true
+             isShrinkResources = true
+             proguardFiles(
+@@ -79,7 +79,7 @@ android {
+         // Signed by debug key disallowing distribution on Play Store.
+         // Attaches "debug" suffix to version and package name, allowing installation alongside the release build.
+         debug {
+-            resValue("string", "app_name_suffixed", "Dolphin Debug")
++            resValue("string", "app_name_suffixed", "Kirby Wii Native")
+             applicationIdSuffix = ".debug"
+             versionNameSuffix = "-debug"
+             isJniDebuggable = true
+@@ -89,7 +89,7 @@ android {
+     externalNativeBuild {
+         cmake {
+             path = file("../../../CMakeLists.txt")
+-            version = "3.22.1+"
++            version = "4.4.4"
+         }
+     }
+     namespace = "org.dolphinemu.dolphinemu"
+@@ -103,7 +103,7 @@ android {
+                     "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+                     // , "-DENABLE_GENERIC=ON"
+                 )
+-                abiFilters("arm64-v8a", "x86_64") //, "armeabi-v7a", "x86"
++                abiFilters("arm64-v8a") //, "armeabi-v7a", "x86"
+ 
+                 // Uncomment the line below if you don't want to build the C++ unit tests
+                 //targets("main", "hook_impl", "main_hook", "gsl_alloc_hook", "file_redirect_hook")
+diff --git a/Source/Core/Core/Boot/BootManager.cpp b/Source/Core/Core/Boot/BootManager.cpp
+index e1eb715..9940888 100644
+--- a/Source/Core/Core/Boot/BootManager.cpp
++++ b/Source/Core/Core/Boot/BootManager.cpp
+@@ -38,6 +38,13 @@
+ #include "Core/Movie.h"
+ #include "Core/NetPlay/NetPlayProto.h"
+ #include "Core/System.h"
++#ifdef ANDROID
++#include <dlfcn.h>
++#include "Common/MsgHandler.h"
++#include "Core/Config/StaticRecompSettings.h"
++#include "Core/PowerPC/JitInterface.h"
++#include "Core/PowerPC/PowerPC.h"
++#endif
+ #include "Core/Wii/WiiRoot.h"
+ 
+ #include "DiscIO/Enums.h"
+@@ -56,6 +63,43 @@ bool BootCore(Core::System& system, std::unique_ptr<BootParameters> boot,
+   if (!StartUp.SetPathsAndGameMetadata(system, *boot))
+     return false;
+ 
++#ifdef ANDROID
++  if (StartUp.GetGameID() != "SUKE01")
++    return false;
++
++  if (Config::Get(Config::MAIN_STATICRECOMP_MODULE))
++  {
++    // Android extracts these packaged ABI libraries together for this build.
++    Dl_info library{};
++    if (!dladdr(reinterpret_cast<void*>(&BootCore), &library) || !library.dli_fname)
++      return false;
++    const std::string host_path(library.dli_fname);
++    const auto separator = host_path.find_last_of('/');
++    if (separator == std::string::npos)
++      return false;
++    const auto bundled_module = host_path.substr(0, separator + 1) + "libkirby_suke01.so";
++    const auto user_module = File::GetUserPath(D_USER_IDX) + "Modules/libkirby_suke01.so";
++    const std::string module_path = File::Exists(bundled_module) ? bundled_module : user_module;
++    if (File::Exists(module_path))
++    {
++      system.GetJitInterface().SetStaticRecompModuleSource(
++          StaticRecompModuleSource::Dynamic(module_path));
++      Config::SetCurrent(Config::MAIN_CPU_CORE, PowerPC::CPUCore::StaticRecomp);
++    }
++    else
++    {
++      // Clean BYOR builds without a precompiled user module fall back cleanly to ARM64 JIT.
++      system.GetJitInterface().SetStaticRecompModuleSource({});
++      Config::SetCurrent(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
++    }
++  }
++  else
++  {
++    system.GetJitInterface().SetStaticRecompModuleSource({});
++    Config::SetCurrent(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
++  }
++#endif
++
+   // Movie settings
+   auto& movie = system.GetMovie();
+   if (movie.IsPlayingInput() && movie.IsConfigSaved())
+diff --git a/Source/Core/Core/CMakeLists.txt b/Source/Core/Core/CMakeLists.txt
+index f30654c..8b790df 100644
+--- a/Source/Core/Core/CMakeLists.txt
++++ b/Source/Core/Core/CMakeLists.txt
+@@ -935,3 +935,7 @@ if(USE_RETRO_ACHIEVEMENTS)
+     target_compile_definitions(core PUBLIC -DRC_CLIENT_SUPPORTS_RAINTEGRATION)
+   endif()
+ endif()
++
++if(ANDROID)
++  target_sources(core PRIVATE "${CMAKE_SOURCE_DIR}/GXRuntime/src/core/cpu_exception.c")
++endif()
+diff --git a/Source/Core/Core/Config/StaticRecompSettings.cpp b/Source/Core/Core/Config/StaticRecompSettings.cpp
+index 653deac..087258e 100644
+--- a/Source/Core/Core/Config/StaticRecompSettings.cpp
++++ b/Source/Core/Core/Config/StaticRecompSettings.cpp
+@@ -5,7 +5,16 @@
+ namespace Config
+ {
+ const Info<bool> MAIN_STATICRECOMP_MODULE{{System::Main, "Core", "StaticRecompModule"}, true};
+-const Info<u32> MAIN_STATICRECOMP_IDLE_PC{{System::Main, "Core", "StaticRecompIdlePC"}, 0};
++// The dedicated SUKE01 app polls RunQueueBits here with interrupts enabled.
++// Yield to the next hardware event while the Wii scheduler has no ready thread.
++#ifdef ANDROID
++constexpr u32 default_idle_pc = 0x80024DB0;
++#else
++constexpr u32 default_idle_pc = 0;
++#endif
++const Info<bool> MAIN_STATICRECOMP_ARM64_FALLBACK{
++    {System::Main, "Core", "StaticRecompArm64Fallback"}, true};
++const Info<u32> MAIN_STATICRECOMP_IDLE_PC{{System::Main, "Core", "StaticRecompIdlePC"}, default_idle_pc};
+ const Info<std::string> MAIN_STATICRECOMP_FALLBACK_RANGES{
+     {System::Main, "Core", "StaticRecompFallbackRanges"}, ""};
+ }  // namespace Config
+diff --git a/Source/Core/Core/Config/StaticRecompSettings.h b/Source/Core/Core/Config/StaticRecompSettings.h
+index fbfccca..9348442 100644
+--- a/Source/Core/Core/Config/StaticRecompSettings.h
++++ b/Source/Core/Core/Config/StaticRecompSettings.h
+@@ -7,5 +7,6 @@ namespace Config
+ {
+ extern const Info<bool> MAIN_STATICRECOMP_MODULE;
+ extern const Info<u32> MAIN_STATICRECOMP_IDLE_PC;
++extern const Info<bool> MAIN_STATICRECOMP_ARM64_FALLBACK;
+ extern const Info<std::string> MAIN_STATICRECOMP_FALLBACK_RANGES;
+ }  // namespace Config
+diff --git a/Source/Core/Core/DSP/DSPCaptureLogger.cpp b/Source/Core/Core/DSP/DSPCaptureLogger.cpp
+index 5840064..3f1339b 100644
+--- a/Source/Core/Core/DSP/DSPCaptureLogger.cpp
++++ b/Source/Core/Core/DSP/DSPCaptureLogger.cpp
+@@ -38,6 +38,8 @@ struct DMAPacket
+ };
+ #pragma pack(pop)
+ 
++PCAPDSPCaptureLogger::~PCAPDSPCaptureLogger() = default;
++
+ PCAPDSPCaptureLogger::PCAPDSPCaptureLogger(const std::string& pcap_filename)
+     : m_pcap(new Common::PCAP(new File::IOFile(pcap_filename, "wb")))
+ {
+diff --git a/Source/Core/Core/DSP/DSPCaptureLogger.h b/Source/Core/Core/DSP/DSPCaptureLogger.h
+index cfa66f2..1827208 100644
+--- a/Source/Core/Core/DSP/DSPCaptureLogger.h
++++ b/Source/Core/Core/DSP/DSPCaptureLogger.h
+@@ -57,6 +57,7 @@ class PCAPDSPCaptureLogger final : public DSPCaptureLogger
+ public:
+   // Automatically creates a writeable file (truncate existing file).
+   PCAPDSPCaptureLogger(const std::string& pcap_filename);
++  ~PCAPDSPCaptureLogger() override;
+   // Takes ownership of pcap.
+   PCAPDSPCaptureLogger(Common::PCAP* pcap);
+   PCAPDSPCaptureLogger(std::unique_ptr<Common::PCAP>&& pcap);
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+index e3581cc..c3392bc 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+@@ -2,6 +2,9 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
++#ifdef ANDROID
++#include <android/log.h>
++#endif
+ 
+ #include <algorithm>
+ #include <cstdio>
+@@ -152,6 +155,7 @@ void StaticRecompCore::Init()
+   std::istringstream fallback_ranges(fallback_override ? fallback_override :
+                                                          Config::Get(Config::MAIN_STATICRECOMP_FALLBACK_RANGES));
+   std::string fallback_range;
++  m_forced_fallback_ranges.clear();
+   while (std::getline(fallback_ranges, fallback_range, ','))
+   {
+     StaticRecompRange range{};
+@@ -159,6 +163,44 @@ void StaticRecompCore::Init()
+         range.start < range.end)
+       m_forced_fallback_ranges.push_back(range);
+   }
++  // Combine touching/overlapping entries once. Kirby supplies more than
++  // 160 fallback ranges which are queried in the CPU dispatch loop.
++  std::sort(m_forced_fallback_ranges.begin(), m_forced_fallback_ranges.end(),
++            [](const auto& a, const auto& b) { return a.start < b.start; });
++  size_t count = 0;
++  for (const auto range : m_forced_fallback_ranges)
++  {
++    if (count && range.start <= m_forced_fallback_ranges[count - 1].end)
++      m_forced_fallback_ranges[count - 1].end =
++          std::max(m_forced_fallback_ranges[count - 1].end, range.end);
++    else
++      m_forced_fallback_ranges[count++] = range;
++  }
++  m_forced_fallback_ranges.resize(count);
++
++  // Convert aligned fallback ranges into a small byte lookup, queried at
++  // every native/interpreter transition. Other range layouts retain the
++  // interval-based path with exactly the same membership semantics.
++  m_fallback_blocks.clear();
++  if (!m_forced_fallback_ranges.empty())
++  {
++    constexpr u32 mask = (1u << FALLBACK_BLOCK_SHIFT) - 1;
++    const u32 first = m_forced_fallback_ranges.front().start;
++    const u32 blocks = (m_forced_fallback_ranges.back().end - first) >> FALLBACK_BLOCK_SHIFT;
++    if (blocks <= (1u << 20) &&
++        std::all_of(m_forced_fallback_ranges.begin(), m_forced_fallback_ranges.end(),
++                    [mask](auto span) { return ((span.start | span.end) & mask) == 0; }))
++    {
++      m_fallback_blocks.assign(blocks, 0);
++      for (const auto range : m_forced_fallback_ranges)
++      {
++        const auto begin = (range.start - first) >> FALLBACK_BLOCK_SHIFT;
++        const auto end = (range.end - first) >> FALLBACK_BLOCK_SHIFT;
++        std::fill(m_fallback_blocks.begin() + begin, m_fallback_blocks.begin() + end, 1);
++      }
++    }
++  }
++
+   jo.enableBlocklink = false;
+   jo.fastmem = false;
+   jo.fastmem_arena = false;
+@@ -201,6 +243,12 @@ void StaticRecompCore::Init()
+ void StaticRecompCore::Shutdown()
+ {
+   g_static_recomp_core = nullptr;
++#ifdef ANDROID
++  __android_log_print(ANDROID_LOG_INFO, "KirbyRecomp",
++                      "Shutdown: native dispatches=%llu, fallback steps=%llu, failed chunks=%u",
++                      static_cast<unsigned long long>(m_native_dispatches),
++                      static_cast<unsigned long long>(m_fallback_steps), m_failed_chunks);
++#endif
+   std::fprintf(stderr,
+                "[staticrecomp] shutdown: native=%llu fallback=%llu native_exc=%llu hook_fb=%llu "
+                "smc_failed=%u verifications=%llu reverify_events=%llu bursts=%llu cycles=%llu\n",
+@@ -302,6 +350,10 @@ void StaticRecompCore::LoadModule()
+   if (!game_id.empty() && game_id != desc->game_id)
+     return reject(fmt::format("module game_id '{}' != running game '{}'", desc->game_id, game_id));
+ 
++#ifdef ANDROID
++  __android_log_print(ANDROID_LOG_INFO, "KirbyRecomp", "Loaded %s module at entry %08x",
++                      desc->game_id, desc->entry_point);
++#endif
+   m_module = desc;
+   m_module_active = (desc != nullptr);
+   m_has_rel_modules = desc->num_rel_modules != 0;
+@@ -310,6 +362,23 @@ void StaticRecompCore::LoadModule()
+   m_effective_chunk_hashes.assign(desc->chunk_hashes,
+                                   desc->chunk_hashes + desc->num_chunk_ranges);
+   m_chunk_rel_sections.assign(desc->num_chunk_ranges, -1);
++  m_blocked_native_regions.clear();
++  if (m_library.IsOpen() && m_library.GetSymbolAddress("kirby_llvm_region_query_v1"))
++  {
++    // Regions that straddle a runtime fallback boundary also have to be
++    // blocked at host dispatch, otherwise a denied direct entry would retry.
++    m_blocked_native_regions.resize(desc->num_chunk_ranges);
++    auto forced = m_forced_fallback_ranges.begin();
++    for (u32 i = 0; i < desc->num_chunk_ranges; ++i)
++    {
++      const auto chunk = desc->chunk_ranges[i];
++      while (forced != m_forced_fallback_ranges.end() && forced->end <= chunk.start)
++        ++forced;
++      m_blocked_native_regions[i] = (forced != m_forced_fallback_ranges.end() &&
++                                     forced->start < chunk.end) || ChunkContainsHostCall(i);
++    }
++    m_guest.host_call = HookRegionQuery;
++  }
+   for (u32 chunk_index = 0; chunk_index < desc->num_chunk_ranges; ++chunk_index)
+   {
+     const StaticRecompRange& chunk = desc->chunk_ranges[chunk_index];
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+index d084fea..63b98b1 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+@@ -151,6 +151,9 @@ private:
+   static void HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32 cia);
+   static void HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia);
+   static bool HookHostCall(CPUState* cpu, u32 address);
++  static bool HookRegionQuery(CPUState* cpu, u32 address);
++  // A direct LLVM call can cover an entire region before returning to the host.
++  std::vector<u8> m_blocked_native_regions;
+ 
+   // Keep Dolphin's MSR-derived state (translation mode, feature flags) in step
+   // with the guest MSR before any MMU access or exception delivery.
+@@ -182,6 +185,8 @@ private:
+   std::vector<u8> m_chunk_state;
+   mutable std::vector<u8> m_chunk_host_call_state;
+   std::vector<StaticRecompRange> m_forced_fallback_ranges;
++  std::vector<u8> m_fallback_blocks;
++  static constexpr u32 FALLBACK_BLOCK_SHIFT = 6;
+   struct ActiveRelSection
+   {
+     u32 module_id;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
+index 7b3d845..f111114 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
+@@ -19,6 +19,35 @@ namespace
+ constexpr u32 LOCKED_CACHE_BASE = 0xE0000000u;
+ }
+ 
++bool StaticRecompCore::HookRegionQuery(CPUState* cpu, u32 address)
++{
++  // DolRecomp's ppc_native_region_available ABI. The callback returns true
++  // to reject the requested region and materialize a normal dispatch exit.
++  if (address != 0xFFFFFFFCu || cpu->external_rid != 0xFEu)
++    return HookHostCall(cpu, address);
++  cpu->external_rid = 0xFFu;
++  const u32 start = cpu->external_addr;
++  const u32 end = cpu->external_value;
++  auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
++  if (start >= end || ((start | end) & 3u) || core->m_has_rel_modules ||
++      core->m_blocked_native_regions.empty())
++    return true;
++  const int index = core->ChunkIndexOf(start);
++  if (index < 0 || core->m_blocked_native_regions[index])
++    return true;
++  const auto range = core->m_module->chunk_ranges[index];
++  if (start < range.start || end > range.end)
++  {
++    // Retire this entry from the host route too, so a rejected call cannot
++    // repeatedly return to the same unexecutable native entry.
++    core->m_blocked_native_regions[index] = 1;
++    return true;
++  }
++  if (core->m_chunk_state[index] == CHUNK_UNVERIFIED)
++    core->VerifyChunk(static_cast<u32>(index));
++  return core->m_chunk_state[index] != CHUNK_VERIFIED;
++}
++
+ bool StaticRecompCore::HookHostCall(CPUState* cpu, u32 address)
+ {
+   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+index d91ec2d..b43cdc4 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+@@ -2,6 +2,9 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
++#ifdef ANDROID
++#include <android/log.h>
++#endif
+ #include "Core/System.h"
+ #include "Core/PowerPC/PowerPC.h"
+ #include "Core/PowerPC/Interpreter/Interpreter.h"
+@@ -9,6 +12,7 @@
+ #include "Core/CoreTiming.h"
+ #include "Core/HW/CPU.h"
+ #include "Core/Config/MainSettings.h"
++#include "Core/Config/StaticRecompSettings.h"
+ #include "Core/Config/ConfigManager.h"
+ #include "Core/HW/SystemTimers.h"
+ 
+@@ -64,8 +68,17 @@ void StaticRecompCore::Run()
+   m_guest.exram_size = memory.GetExRamSizeReal();
+   InitLookupTable(m_guest.ram_size, m_guest.exram_size);
+   const bool lockstep_enabled = m_lockstep_verifier->IsEnabled();
++  // ARM64's fallback JIT checks ShouldYieldAt when leaving a guest block.
++  // It translates live RAM and receives cache invalidations from this core,
++  // so ranges whose instructions changed can run there until native reentry.
++#if defined(ANDROID) && defined(_M_ARM_64)
++  const bool use_fallback_jit = m_fallback_jit && !lockstep_enabled &&
++                                Config::Get(Config::MAIN_STATICRECOMP_ARM64_FALLBACK);
++#else
++  constexpr bool use_fallback_jit = false;
++#endif
+   const auto fast_dispatchable_at = [this](u32 address) {
+-    if (m_has_rel_modules || !m_forced_fallback_ranges.empty())
++    if (m_has_rel_modules || !m_forced_fallback_ranges.empty() || !m_blocked_native_regions.empty())
+       return FastDispatchableAt(address);
+     if (!m_module_active || m_chunk_lookup_table.empty())
+       return false;
+@@ -111,7 +124,7 @@ void StaticRecompCore::Run()
+   };
+   m_module_active = m_module && (initial_game_id.empty() || initial_game_id == m_module->game_id);
+ 
+-  if (!m_module_active && m_fallback_jit && !m_guest.host_call)
++  if (!m_module_active && m_fallback_jit && !m_module_source.host_call)
+   {
+     m_fallback_jit->Run();
+     return;
+@@ -128,7 +141,7 @@ void StaticRecompCore::Run()
+       // MSR.FP needs no gate here: generated FPU instructions raise the
+       // FP-unavailable exception themselves (ppc_fp_available).
+       if (m_module_active && DispatchableAt(ppc.pc) &&
+-          !(m_guest.host_call && IsHostCallAddress(ppc.pc)))
++          !(m_module_source.host_call && IsHostCallAddress(ppc.pc)))
+       {
+         SyncIn();
+         ++m_bursts;
+@@ -159,6 +172,11 @@ void StaticRecompCore::Run()
+           if (m_has_rel_modules)
+             m_guest.pc = TranslateRelAddress(m_guest.pc);
+           ++m_native_dispatches;
++#ifdef ANDROID
++          if (m_native_dispatches == 1)
++            __android_log_print(ANDROID_LOG_INFO, "KirbyRecomp", "First native dispatch at %08x",
++                                linked_dispatch_address);
++#endif
+ 
+           if (do_ls)
+           {
+@@ -181,8 +199,11 @@ void StaticRecompCore::Run()
+           m_guest.timebase += total_cycles / SystemTimers::TIMER_RATIO;
+           m_timebase_cycle_remainder = total_cycles % SystemTimers::TIMER_RATIO;
+ 
+-          // Idle loop skipping for configured target loops (e.g. Wii Menu OSIdleThread)
+-          if (m_guest.pc == m_idle_pc && m_idle_pc != 0)
++          // Only skip after the unmodified native wait loop actually takes
++          // its back edge. The scheduler must still be able to receive IRQs.
++          if (m_idle_pc != 0 && linked_dispatch_address == m_idle_pc &&
++              m_guest.pc == m_idle_pc && (m_guest.msr & 0x8000u) &&
++              !m_guest.exception && ppc.downcount > 0)
+           {
+             m_system.GetCoreTiming().Idle();
+           }
+@@ -204,7 +225,7 @@ void StaticRecompCore::Run()
+               (m_guest.msr & 0x8000u) != 0 && after_mtmsr(m_guest.pc))
+             break;
+         } while (m_module_active && fast_dispatchable_at(m_guest.pc) &&
+-                 !(m_guest.host_call && IsHostCallAddress(m_guest.pc)) && ppc.downcount > 0 &&
++                 !(m_module_source.host_call && IsHostCallAddress(m_guest.pc)) && ppc.downcount > 0 &&
+                  *state_ptr == CPU::State::Running);
+         SyncOut();
+         if ((ppc.Exceptions & SYNC_EXCEPTION_MASK) != 0)
+@@ -215,7 +236,7 @@ void StaticRecompCore::Run()
+       }
+       else
+       {
+-        if (m_guest.host_call && IsHostCallAddress(ppc.pc))
++        if (m_module_source.host_call && IsHostCallAddress(ppc.pc))
+         {
+           SyncIn();
+           bool handled = m_guest.host_call(&m_guest, m_guest.pc);
+@@ -242,7 +263,7 @@ void StaticRecompCore::Run()
+         }
+         // SingleStepInner delivers synchronous exceptions itself; external
+         // interrupts are delivered at slice start, as in Interpreter::Run.
+-        if (m_module_active && IsForcedFallbackAddress(ppc.pc))
++        if (!use_fallback_jit && m_module_active && IsForcedFallbackAddress(ppc.pc))
+         {
+           ppc.downcount -= interpreter.SingleStepInner();
+           ++m_fallback_steps;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+index 491c57e..cbd7c47 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+@@ -181,8 +181,16 @@ void StaticRecompCore::InitLookupTable(u32 ram_size, u32 exram_size)
+     return;
+   }
+ 
+-  u32 total_instructions = (ram_size + exram_size) >> 2;
+-  m_chunk_lookup_table.assign(total_instructions, -1);
++  // Most Wii RAM contains assets. Allocate lookup entries through the
++  // highest linked code address instead of one entry for every RAM word.
++  int lookup_size = 0;
++  for (u32 i = 0; i < m_module->num_chunk_ranges; ++i)
++  {
++    const auto& chunk = m_module->chunk_ranges[i];
++    if (GetAddressLookupIndex(chunk.start) >= 0)
++      lookup_size = std::max(lookup_size, GetAddressLookupIndex(chunk.end));
++  }
++  m_chunk_lookup_table.assign(lookup_size, -1);
+ 
+   for (u32 i = 0; i < m_module->num_chunk_ranges; ++i)
+   {
+@@ -206,7 +214,7 @@ int StaticRecompCore::ChunkIndexOf(u32 address)
+     return -1;
+ 
+   u32 linked_address = address;
+-  if (!ResolveNativeAddress(address, &linked_address, nullptr))
++  if (m_has_rel_modules && !ResolveNativeAddress(address, &linked_address, nullptr))
+     return -1;
+   int idx = GetAddressLookupIndex(linked_address);
+   if (idx < 0 || idx >= static_cast<int>(m_chunk_lookup_table.size()))
+@@ -220,7 +228,8 @@ bool StaticRecompCore::FastDispatchableAt(u32 address)
+   if (IsForcedFallbackAddress(address))
+     return false;
+   const int index = ChunkIndexOf(address);
+-  return index >= 0 && m_chunk_state[index] == CHUNK_VERIFIED;
++  return index >= 0 && m_chunk_state[index] == CHUNK_VERIFIED &&
++         (m_blocked_native_regions.empty() || !m_blocked_native_regions[index]);
+ }
+ 
+ bool StaticRecompCore::DispatchableAt(u32 address)
+@@ -228,7 +237,7 @@ bool StaticRecompCore::DispatchableAt(u32 address)
+   if (IsForcedFallbackAddress(address))
+     return false;
+   const int index = ChunkIndexOf(address);
+-  if (index < 0)
++  if (index < 0 || (!m_blocked_native_regions.empty() && m_blocked_native_regions[index]))
+     return false;
+   if (m_chunk_state[index] == CHUNK_UNVERIFIED)
+     VerifyChunk(static_cast<u32>(index));
+@@ -237,12 +246,16 @@ bool StaticRecompCore::DispatchableAt(u32 address)
+ 
+ bool StaticRecompCore::IsForcedFallbackAddress(u32 address) const
+ {
+-  for (const StaticRecompRange& range : m_forced_fallback_ranges)
+-  {
+-    if (address >= range.start && address < range.end)
+-      return true;
+-  }
+-  return false;
++  if (m_forced_fallback_ranges.empty() || address < m_forced_fallback_ranges.front().start ||
++      address >= m_forced_fallback_ranges.back().end)
++    return false;
++  if (!m_fallback_blocks.empty())
++    return m_fallback_blocks[(address - m_forced_fallback_ranges.front().start) >>
++                             FALLBACK_BLOCK_SHIFT] != 0;
++  const auto it = std::lower_bound(
++      m_forced_fallback_ranges.begin(), m_forced_fallback_ranges.end(), address,
++      [](const StaticRecompRange& range, u32 pc) { return range.end <= pc; });
++  return it != m_forced_fallback_ranges.end() && it->start <= address;
+ }
+ 
+ bool StaticRecompCore::ChunkContainsHostCall(u32 index) const
+@@ -339,9 +352,12 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
+ 
+   if (!m_module_active || length == 0)
+     return;
+-  u32 linked_address = address;
+-  ResolveNativeAddress(address, &linked_address, nullptr);
+-  address = linked_address;
++  if (m_has_rel_modules)
++  {
++    u32 linked_address = address;
++    ResolveNativeAddress(address, &linked_address, nullptr);
++    address = linked_address;
++  }
+   const u32 last = address + (length - 1u);
+ 
+   // Binary search to find the first chunk index that could possibly overlap (chunk.end > address)
+diff --git a/Source/Core/DiscIO/VolumeWad.h b/Source/Core/DiscIO/VolumeWad.h
+index 2c383c0..e35c602 100644
+--- a/Source/Core/DiscIO/VolumeWad.h
++++ b/Source/Core/DiscIO/VolumeWad.h
+@@ -12,6 +12,7 @@
+ 
+ #include "Common/CommonTypes.h"
+ #include "Core/IOS/ES/Formats.h"
++#include "DiscIO/Blob.h"
+ #include "DiscIO/Volume.h"
+ 
+ namespace DiscIO

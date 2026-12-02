@@ -1,0 +1,18 @@
+# Never commit copyrighted game dumps, compiled game modules, or built APKs
+*.rvz
+*.iso
+*.wbfs
+*.dol
+*.gcm
+*.so
+*.apk
+*.aab
+*.o
+*.a
+DATA/
+generated/
+build/
+tools/dolrecomp
+.DS_Store
+__pycache__/
+*.pyc

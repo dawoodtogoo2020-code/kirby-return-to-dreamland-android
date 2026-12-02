@@ -1,0 +1,152 @@
+diff --git a/Source/Core/VideoCommon/VertexManagerBase.cpp b/Source/Core/VideoCommon/VertexManagerBase.cpp
+index 2bc6d58..441aad2 100644
+--- a/Source/Core/VideoCommon/VertexManagerBase.cpp
++++ b/Source/Core/VideoCommon/VertexManagerBase.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "VideoCommon/VertexManagerBase.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <cmath>
+ #include <memory>
+@@ -15,6 +16,7 @@
+ #include "Common/MathUtil.h"
+ #include "Common/SmallVector.h"
+ 
++#include "Core/Config/StaticRecompSettings.h"
+ #include "Core/DolphinAnalytics.h"
+ #include "Core/HW/SystemTimers.h"
+ #include "Core/System.h"
+@@ -78,6 +80,51 @@ constexpr Common::EnumMap<PrimitiveType, Primitive::GX_DRAW_POINTS> primitive_fr
+ // Just in case any game decides to take this into account, we do both these
+ // tests with a large amount of slop.
+ 
++// Detect full-frame orthographic passes (clears, fades, sky backdrops) so they
++// continue to cover the entire ultrawide frame while all 2D UI, dialogue boxes,
++// pause menus, and HUD draws scale uniformly without splitting multi-quad widgets.
++static bool IsKirbyFullscreenOrthoQuad(const PortableVertexDeclaration& format)
++{
++  const auto& projection = xfmem.projection.rawProjection;
++  std::array<float, 3> x{};
++  std::array<float, 3> y{};
++  for (size_t i = 0; i < x.size(); ++i)
++  {
++    const u32 index = format.posmtx.enable ? VertexLoaderManager::position_matrix_index_cache[i] :
++                                             g_main_cp_state.matrix_index_a.PosNormalMtxIdx;
++    const float* matrix = &xfmem.posMatrices[(index & 0x3f) * 4];
++    const auto& vertex = VertexLoaderManager::position_cache[i];
++    const float z = format.position.components == 2 ? 0.0f : vertex[2];
++    x[i] = projection[0] * (matrix[0] * vertex[0] + matrix[1] * vertex[1] +
++                            matrix[2] * z + matrix[3]) +
++           projection[1];
++    y[i] = projection[2] * (matrix[4] * vertex[0] + matrix[5] * vertex[1] +
++                            matrix[6] * z + matrix[7]) +
++           projection[3];
++    if (!std::isfinite(x[i]) || !std::isfinite(y[i]))
++      return true;
++  }
++
++  const auto [x0, x1] = std::minmax_element(x.begin(), x.end());
++  const auto [y0, y1] = std::minmax_element(y.begin(), y.end());
++  return (*x1 - *x0) >= 1.96f && (*y1 - *y0) >= 1.96f;
++}
++
++static void SetKirbyUltrawideUiProjection(VertexShaderManager& shader, bool fit_ultrawide)
++{
++  const auto& original = xfmem.projection.rawProjection;
++  const float sx = fit_ultrawide ? g_ActiveConfig.fAspectRatioHackW : 1.0f;
++  auto& matrix = shader.constants.projection;
++  const float4 row_x{original[0] * sx, 0.0f, 0.0f, original[1] * sx};
++  const float4 row_y{0.0f, original[2], 0.0f, original[3]};
++  if (matrix[0] != row_x || matrix[1] != row_y)
++  {
++    matrix[0] = row_x;
++    matrix[1] = row_y;
++    shader.dirty = true;
++  }
++}
++
+ static float CalculateProjectionViewportRatio(const Projection::Raw& projection,
+                                               const Viewport& viewport)
+ {
+@@ -562,6 +609,7 @@ void VertexManagerBase::Flush()
+   std::vector<std::string> texture_names;
+   Common::SmallVector<u32, 8> texture_units;
+   std::array<SamplerState, 8> samplers;
++  bool sampled_framebuffer_copy = false;
+   if (!m_cull_all)
+   {
+     if (!g_ActiveConfig.bGraphicMods)
+@@ -571,6 +619,7 @@ void VertexManagerBase::Flush()
+         const auto cache_entry = g_texture_cache->Load(i);
+         if (!cache_entry)
+           continue;
++        sampled_framebuffer_copy |= cache_entry->IsCopy();
+         const float custom_tex_scale = cache_entry->GetWidth() / float(cache_entry->native_width);
+         samplers[i] = TextureCacheBase::GetSamplerState(
+             i, custom_tex_scale, cache_entry->is_custom_tex, cache_entry->has_arbitrary_mips);
+@@ -583,6 +632,7 @@ void VertexManagerBase::Flush()
+         const auto cache_entry = g_texture_cache->Load(i);
+         if (cache_entry)
+         {
++          sampled_framebuffer_copy |= cache_entry->IsCopy();
+           if (!Common::Contains(texture_names, cache_entry->texture_info_name))
+           {
+             texture_names.push_back(cache_entry->texture_info_name);
+@@ -597,6 +647,16 @@ void VertexManagerBase::Flush()
+     }
+   }
+   vertex_shader_manager.SetConstants(texture_names, xf_state_manager);
++  if (!m_cull_all && g_ActiveConfig.bWidescreenHack && !g_ActiveConfig.bGraphicMods &&
++      g_ActiveConfig.aspect_mode == AspectMode::CustomStretch &&
++      xfmem.projection.type == ProjectionType::Orthographic &&
++      g_ActiveConfig.fAspectRatioHackW < 0.99f &&
++      Config::Get(Config::MAIN_KIRBY_HUD_ASPECT_FIX))
++  {
++    const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
++    const bool fit = !sampled_framebuffer_copy && !IsKirbyFullscreenOrthoQuad(format);
++    SetKirbyUltrawideUiProjection(vertex_shader_manager, fit);
++  }
+   if (!bpmem.genMode.zfreeze)
+   {
+     // Must be done after VertexShaderManager::SetConstants()
+diff --git a/Source/Core/VideoCommon/VertexShaderManager.cpp b/Source/Core/VideoCommon/VertexShaderManager.cpp
+index 6d69803..bfcc3d0 100644
+--- a/Source/Core/VideoCommon/VertexShaderManager.cpp
++++ b/Source/Core/VideoCommon/VertexShaderManager.cpp
+@@ -42,21 +42,30 @@ Common::Matrix44 VertexShaderManager::LoadProjectionMatrix()
+ {
+   const auto& rawProjection = xfmem.projection.rawProjection;
+ 
++  // The exact-aspect presets use a narrower camera on the Classic and a
++  // wider camera on ultrawide displays. Kirby's sky ends above its original
++  // camera, so showing extra rows at 31:27 exposes the unpainted backdrop.
++  const bool custom_frame = g_ActiveConfig.bWidescreenHack &&
++                            g_ActiveConfig.aspect_mode == AspectMode::CustomStretch;
++  const float horizontal = g_ActiveConfig.fAspectRatioHackW;
++  const float vertical = g_ActiveConfig.fAspectRatioHackH;
++
+   switch (xfmem.projection.type)
+   {
+   case ProjectionType::Perspective:
+   {
++    const float zoom = custom_frame && vertical > 0.0f ? 1.0f / vertical : 1.0f;
+     const Common::Vec2 fov_multiplier = g_freelook_camera.IsActive() ?
+                                             g_freelook_camera.GetFieldOfViewMultiplier() :
+                                             Common::Vec2{1, 1};
+-    m_projection_matrix[0] = rawProjection[0] * g_ActiveConfig.fAspectRatioHackW * fov_multiplier.x;
++    m_projection_matrix[0] = rawProjection[0] * horizontal * zoom * fov_multiplier.x;
+     m_projection_matrix[1] = 0.0f;
+-    m_projection_matrix[2] = rawProjection[1] * g_ActiveConfig.fAspectRatioHackW * fov_multiplier.x;
++    m_projection_matrix[2] = rawProjection[1] * horizontal * zoom * fov_multiplier.x;
+     m_projection_matrix[3] = 0.0f;
+ 
+     m_projection_matrix[4] = 0.0f;
+-    m_projection_matrix[5] = rawProjection[2] * g_ActiveConfig.fAspectRatioHackH * fov_multiplier.y;
+-    m_projection_matrix[6] = rawProjection[3] * g_ActiveConfig.fAspectRatioHackH * fov_multiplier.y;
++    m_projection_matrix[5] = rawProjection[2] * vertical * zoom * fov_multiplier.y;
++    m_projection_matrix[6] = rawProjection[3] * vertical * zoom * fov_multiplier.y;
+     m_projection_matrix[7] = 0.0f;
+ 
+     m_projection_matrix[8] = 0.0f;

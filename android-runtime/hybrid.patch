@@ -1,0 +1,258 @@
+diff --git a/Source/Core/Core/Config/StaticRecompSettings.cpp b/Source/Core/Core/Config/StaticRecompSettings.cpp
+--- a/Source/Core/Core/Config/StaticRecompSettings.cpp
++++ b/Source/Core/Core/Config/StaticRecompSettings.cpp
+@@ -4,6 +4,8 @@
+ 
+ namespace Config
+ {
++const Info<bool> MAIN_KIRBY_HYBRID{{System::Main, "Core", "KirbyHybrid"}, false};
++const Info<bool> MAIN_KIRBY_HUD_ASPECT_FIX{{System::Main, "Core", "KirbyHudAspectFix"}, true};
+ const Info<bool> MAIN_STATICRECOMP_MODULE{{System::Main, "Core", "StaticRecompModule"}, true};
+ // The dedicated SUKE01 app polls RunQueueBits here with interrupts enabled.
+ // Yield to the next hardware event while the Wii scheduler has no ready thread.
+diff --git a/Source/Core/Core/Config/StaticRecompSettings.h b/Source/Core/Core/Config/StaticRecompSettings.h
+--- a/Source/Core/Core/Config/StaticRecompSettings.h
++++ b/Source/Core/Core/Config/StaticRecompSettings.h
+@@ -6,6 +6,8 @@
+ namespace Config
+ {
+ extern const Info<bool> MAIN_STATICRECOMP_MODULE;
++extern const Info<bool> MAIN_KIRBY_HYBRID;
++extern const Info<bool> MAIN_KIRBY_HUD_ASPECT_FIX;
+ extern const Info<u32> MAIN_STATICRECOMP_IDLE_PC;
+ extern const Info<bool> MAIN_STATICRECOMP_ARM64_FALLBACK;
+ extern const Info<std::string> MAIN_STATICRECOMP_FALLBACK_RANGES;
+diff --git a/Source/Core/Core/PowerPC/JitArm64/JitArm64_Cache.cpp b/Source/Core/Core/PowerPC/JitArm64/JitArm64_Cache.cpp
+--- a/Source/Core/Core/PowerPC/JitArm64/JitArm64_Cache.cpp
++++ b/Source/Core/Core/PowerPC/JitArm64/JitArm64_Cache.cpp
+@@ -39,6 +39,7 @@
+ #include "Core/PowerPC/JitInterface.h"
+ #include "Core/PowerPC/PowerPC.h"
+ #include "Core/System.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
+ 
+ using namespace Arm64Gen;
+ 
+@@ -106,7 +107,7 @@
+   // not, which made the whole static recompilation inert on Apple Silicon.
+   jo.enableBlocklink =
+       enabled && !SConfig::GetInstance().bJITNoBlockLinking &&
+-      !(IsStaticRecompFallback() && JitArm64StaticRecompEnabled());
++      !(IsStaticRecompFallback() && JitArm64StaticRecompEnabled() && !StaticRecompUsesKirbyHybrid());
+ }
+ 
+ void JitArm64::SetOptimizationEnabled(bool enabled)
+diff --git a/Source/Core/Core/PowerPC/JitArm64/JitAsm.cpp b/Source/Core/Core/PowerPC/JitArm64/JitAsm.cpp
+--- a/Source/Core/Core/PowerPC/JitArm64/JitAsm.cpp
++++ b/Source/Core/Core/PowerPC/JitArm64/JitAsm.cpp
+@@ -112,6 +112,20 @@
+   const bool static_recomp_yield = IsStaticRecompFallback() && JitArm64StaticRecompEnabled();
+   if (static_recomp_yield)
+   {
++    // Fixed AOT ranges for this disc. An ordinary JIT block outside both
++    // intervals needs no C++ call before its normal dispatch.
++    FixupBranch skip_native_query, in_input;
++    const bool hybrid = StaticRecompUsesKirbyHybrid();
++    if (hybrid)
++    {
++      SUBI2R(ARM64Reg::W8, DISPATCHER_PC, StaticRecompCore::INPUT_START, ARM64Reg::W9);
++      CMPI2R(ARM64Reg::W8, StaticRecompCore::INPUT_END - StaticRecompCore::INPUT_START, ARM64Reg::W9);
++      in_input = B(CC_LO);
++      SUBI2R(ARM64Reg::W8, DISPATCHER_PC, StaticRecompCore::HERO_START, ARM64Reg::W9);
++      CMPI2R(ARM64Reg::W8, StaticRecompCore::HERO_END - StaticRecompCore::HERO_START, ARM64Reg::W9);
++      skip_native_query = B(CC_HS);
++      SetJumpTarget(in_input);
++    }
+     ABI_CallFunction(&StaticRecompShouldYieldAt, DISPATCHER_PC);
+     // Write the PC back before we can leave. JitArm64 keeps the PC in
+     // DISPATCHER_PC (W26) and only spills it to PPCSTATE at do_timing, which
+@@ -121,6 +135,8 @@
+     // throughout. This is the one place the two JITs are not interchangeable.
+     STR(IndexType::Unsigned, DISPATCHER_PC, PPC_REG, PPCSTATE_OFF(pc));
+     static_recomp_exit = CBNZ(ARM64Reg::W0);
++    if (hybrid)
++      SetJumpTarget(skip_native_query);
+   }
+ 
+   bool assembly_dispatcher = true;
+diff --git a/Source/Core/Core/PowerPC/JitCommon/JitBase.cpp b/Source/Core/Core/PowerPC/JitCommon/JitBase.cpp
+--- a/Source/Core/Core/PowerPC/JitCommon/JitBase.cpp
++++ b/Source/Core/Core/PowerPC/JitCommon/JitBase.cpp
+@@ -20,6 +20,7 @@
+ #include "Core/HW/CPU.h"
+ #include "Core/MemTools.h"
+ #include "Core/PowerPC/MMU.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
+ #include "Core/PowerPC/PPCAnalyst.h"
+ #include "Core/PowerPC/PowerPC.h"
+ #include "Core/System.h"
+@@ -146,7 +147,8 @@
+   jo.fp_exceptions = m_enable_float_exceptions;
+   jo.div_by_zero_exceptions = m_enable_div_by_zero_exceptions;
+ 
+-  if (Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::StaticRecomp)
++  if (Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::StaticRecomp &&
++      !(IsStaticRecompFallback() && StaticRecompUsesKirbyHybrid()))
+   {
+     m_fastmem_enabled = false;
+     m_page_table_fastmem_enabled = false;
+@@ -175,7 +177,8 @@
+ void JitBase::InitBLROptimization()
+ {
+   m_enable_blr_optimization =
+-      jo.enableBlocklink && !IsDebuggingEnabled() && EMM::IsExceptionHandlerSupported();
++      jo.enableBlocklink && !IsStaticRecompFallback() && !IsDebuggingEnabled() &&
++      EMM::IsExceptionHandlerSupported();
+   m_cleanup_after_stackfault = false;
+ }
+ 
+diff --git a/Source/Core/Core/PowerPC/JitInterface.cpp b/Source/Core/Core/PowerPC/JitInterface.cpp
+--- a/Source/Core/Core/PowerPC/JitInterface.cpp
++++ b/Source/Core/Core/PowerPC/JitInterface.cpp
+@@ -107,7 +107,7 @@
+   auto& memory = m_system.GetMemory();
+ #ifdef _M_ARM_64
+   // JitArm64 is currently using the no fastmem arena code path even when only fastmem is off.
+-  const bool fastmem_arena = m_jit->jo.fastmem;
++  const bool fastmem_arena = m_jit->GetExceptionCheckTarget()->jo.fastmem;
+ #else
+   const bool fastmem_arena = m_jit->jo.fastmem_arena;
+ #endif
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+@@ -31,6 +31,11 @@
+ 
+ 
+ StaticRecompCore* g_static_recomp_core = nullptr;
++
++bool StaticRecompUsesKirbyHybrid()
++{
++  return g_static_recomp_core && g_static_recomp_core->UsesKirbyHybrid();
++}
+ 
+ u32 StaticRecompShouldYieldAt(u32 address)
+ {
+@@ -223,6 +228,10 @@
+   std::fprintf(stderr, "[staticrecomp] core init\n");
+ 
+   LoadModule();
++#if defined(ANDROID) && defined(_M_ARM_64)
++  m_hybrid = m_module && std::string_view(m_module->game_id) == "SUKE01" &&
++             !m_guest.host_call && Config::Get(Config::MAIN_KIRBY_HYBRID);
++#endif
+   m_idle_pc = Config::Get(Config::MAIN_STATICRECOMP_IDLE_PC);
+   m_lockstep_verifier = std::make_unique<StaticRecompLockstep::StaticRecompLockstepVerifier>(*this);
+   m_lockstep_verifier->Init();
+@@ -236,7 +245,10 @@
+   {
+     m_fallback_jit->SetStaticRecompFallback(true);
+     m_fallback_jit->Init();
+-    m_fallback_jit->SetStaticRecompFallback(true);
++    // The hybrid fallback owns its fastmem arena and fault handler. Keep the
++    // normal configuration initialized by JitArm64; other cores use slowmem.
++    if (!m_hybrid)
++      m_fallback_jit->SetStaticRecompFallback(true);
+   }
+ }
+ 
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+@@ -51,6 +51,16 @@
+   void Run() override;
+   void SingleStep() override;
+   bool IsModuleActive() const;
++  bool UsesKirbyHybrid() const { return m_hybrid; }
++  // SUKE01 rev 0. Controller input and hero animation, movement and map collision.
++  static constexpr u32 INPUT_START = 0x801a6a00;
++  static constexpr u32 INPUT_END = 0x801aaa00;
++  static constexpr u32 HERO_START = 0x804e6a00;
++  static constexpr u32 HERO_END = 0x804eea00;
++  static constexpr bool HybridNativeAddress(u32 pc)
++  {
++    return (pc >= INPUT_START && pc < INPUT_END) || (pc >= HERO_START && pc < HERO_END);
++  }
+   bool DispatchableAt(u32 address);
+   bool FastDispatchableAt(u32 address);
+   bool IsHostCallAddress(u32 address) const;
+@@ -58,7 +68,14 @@
+ 
+   void ClearCache() override;
+   void Jit(u32 em_address) override {}
+-  bool HandleFault(uintptr_t access_address, SContext* ctx) override { return false; }
++  bool HandleFault(uintptr_t address, SContext* ctx) override
++  {
++    return m_hybrid && m_fallback_jit && m_fallback_jit->HandleFault(address, ctx);
++  }
++  bool WantsPageTableMappings() const override
++  {
++    return m_hybrid && m_fallback_jit && m_fallback_jit->WantsPageTableMappings();
++  }
+ 
+   JitBaseBlockCache* GetBlockCache() override { return &m_block_cache; }
+ 
+@@ -165,6 +182,9 @@
+ 
+   CPUState m_guest{};
+   Common::DynamicLibrary m_library;
++  bool m_hybrid = false;
++  u64 m_hybrid_inputs = 0;
++  u64 m_hybrid_hero = 0;
+   StaticRecompModuleSource m_module_source;
+   const StaticRecompModuleDesc* m_module = nullptr;
+   bool m_module_active = false;
+@@ -221,3 +241,4 @@
+ 
+ extern StaticRecompCore* g_static_recomp_core;
+ u32 StaticRecompShouldYieldAt(u32 address);
++bool StaticRecompUsesKirbyHybrid();
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+@@ -78,7 +78,7 @@
+   constexpr bool use_fallback_jit = false;
+ #endif
+   const auto fast_dispatchable_at = [this](u32 address) {
+-    if (m_has_rel_modules || !m_forced_fallback_ranges.empty() || !m_blocked_native_regions.empty())
++    if (m_hybrid || m_has_rel_modules || !m_forced_fallback_ranges.empty() || !m_blocked_native_regions.empty())
+       return FastDispatchableAt(address);
+     if (!m_module_active || m_chunk_lookup_table.empty())
+       return false;
+@@ -173,6 +173,15 @@
+             m_guest.pc = TranslateRelAddress(m_guest.pc);
+           ++m_native_dispatches;
+ #ifdef ANDROID
++          if (m_hybrid)
++          {
++            auto& count = linked_dispatch_address < INPUT_END ? m_hybrid_inputs : m_hybrid_hero;
++            if (++count == 1 || (count & 0xffffu) == 0)
++              __android_log_print(ANDROID_LOG_INFO, "KirbyHybrid",
++                                  "AOT pc=%08x input-region=%llu hero-region=%llu",
++                                  linked_dispatch_address, (unsigned long long)m_hybrid_inputs,
++                                  (unsigned long long)m_hybrid_hero);
++          }
+           if (m_native_dispatches == 1)
+             __android_log_print(ANDROID_LOG_INFO, "KirbyRecomp", "First native dispatch at %08x",
+                                 linked_dispatch_address);
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+@@ -225,7 +225,7 @@
+ 
+ bool StaticRecompCore::FastDispatchableAt(u32 address)
+ {
+-  if (IsForcedFallbackAddress(address))
++  if ((m_hybrid && !HybridNativeAddress(address)) || IsForcedFallbackAddress(address))
+     return false;
+   const int index = ChunkIndexOf(address);
+   return index >= 0 && m_chunk_state[index] == CHUNK_VERIFIED &&
+@@ -234,7 +234,7 @@
+ 
+ bool StaticRecompCore::DispatchableAt(u32 address)
+ {
+-  if (IsForcedFallbackAddress(address))
++  if ((m_hybrid && !HybridNativeAddress(address)) || IsForcedFallbackAddress(address))
+     return false;
+   const int index = ChunkIndexOf(address);
+   if (index < 0 || (!m_blocked_native_regions.empty() && m_blocked_native_regions[index]))
