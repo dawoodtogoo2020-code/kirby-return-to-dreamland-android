@@ -1,5 +1,5 @@
 diff --git a/Source/Core/VideoCommon/VertexManagerBase.cpp b/Source/Core/VideoCommon/VertexManagerBase.cpp
-index 2bc6d58..862f3f9 100644
+index 2bc6d58..a725d4d 100644
 --- a/Source/Core/VideoCommon/VertexManagerBase.cpp
 +++ b/Source/Core/VideoCommon/VertexManagerBase.cpp
 @@ -3,6 +3,7 @@
@@ -98,36 +98,28 @@ index 2bc6d58..862f3f9 100644
            if (!Common::Contains(texture_names, cache_entry->texture_info_name))
            {
              texture_names.push_back(cache_entry->texture_info_name);
-@@ -597,6 +651,33 @@ void VertexManagerBase::Flush()
+@@ -597,6 +651,25 @@ void VertexManagerBase::Flush()
      }
    }
    vertex_shader_manager.SetConstants(texture_names, xf_state_manager);
 +  if (!m_cull_all && g_ActiveConfig.bWidescreenHack && !g_ActiveConfig.bGraphicMods &&
 +      g_ActiveConfig.aspect_mode == AspectMode::CustomStretch &&
 +      xfmem.projection.type == ProjectionType::Orthographic &&
++      g_ActiveConfig.fAspectRatioHackW < 0.99f &&
 +      Config::Get(Config::MAIN_KIRBY_HUD_ASPECT_FIX))
 +  {
-+    const bool is_ultrawide = g_ActiveConfig.fAspectRatioHackW < 0.99f;
-+    const bool is_narrow = g_ActiveConfig.fAspectRatioHackH < 0.99f;
-+    if (is_ultrawide)
-+    {
-+      const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
-+      const bool fit = !sampled_framebuffer_copy && !IsKirbyFullscreenOrthoQuad(format);
-+      SetKirbyUiProjection(vertex_shader_manager, fit ? g_ActiveConfig.fAspectRatioHackW : 1.0f,
-+                           1.0f);
-+    }
-+    else if (is_narrow)
-+    {
-+      // Keep untextured full-width cinema letterbox bars / fades / clears and EFB copies
-+      // covering the full panel, while scaling all 2D menus, FMVs, dialogue boxes, and HUD
-+      // (including narrow untextured sub-widgets like health bars) uniformly so circles stay round.
-+      const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
-+      const bool is_fullwidth_untextured =
-+          !has_texture && IsKirbyFullscreenOrthoQuad(format, /*full_width_only=*/true);
-+      const bool fit = !sampled_framebuffer_copy && !is_fullwidth_untextured;
-+      SetKirbyUiProjection(vertex_shader_manager, 1.0f,
-+                           fit ? g_ActiveConfig.fAspectRatioHackH : 1.0f);
-+    }
++    // On ultrawide panels (21:9, 32:9), keep 2D UI, dialogue boxes, and menus in
++    // the 16:9 safe zone uniformly while fullscreen passes and untextured full-width
++    // fades/cinema bars continue to span the full panel. On 31:27 (fAspectRatioHackW == 1),
++    // keep all 2D orthographic draws uniform 1.0x so cinematics, transitions, menus,
++    // and dialogue boxes fill the panel with zero black bars or split lines.
++    const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
++    const bool is_fullwidth_bar =
++        !has_texture && IsKirbyFullscreenOrthoQuad(format, /*full_width_only=*/true);
++    const bool fit =
++        !sampled_framebuffer_copy && !is_fullwidth_bar && !IsKirbyFullscreenOrthoQuad(format);
++    SetKirbyUiProjection(vertex_shader_manager, fit ? g_ActiveConfig.fAspectRatioHackW : 1.0f,
++                         1.0f);
 +  }
    if (!bpmem.genMode.zfreeze)
    {

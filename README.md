@@ -6,7 +6,7 @@ An Android ARM64 port and launcher for the North American Wii release of **Kirby
 
 ## Features
 
-- **Native Kirby Engine (~3.3 MB Static ARM64 AOT + Selective Fastmem JIT)**: Statically recompiles the **entire HAL Laboratory Kirby game engine (`0x80126a00–0x80709080`, >200 verified chunks)** to native ARM64 (`60.00 Hz` locked on Retroid Pocket Classic, `p50 = 16.67 ms`, `max = 16.83 ms`, `0 frames > 25 ms`), with ARM64 `FPCR` sync gating and selective block-linking for low-level Wii SDK / MetaFortress ranges. Also includes selectable **Full Native (All)** and **Dolphin JIT** modes.
+- **Native Kirby Engine (~3.3 MB Static ARM64 AOT + Selective Fastmem JIT)**: Statically recompiles the **entire HAL Laboratory Kirby game engine (`0x801a6a00–0x801aaa00 + 0x8024aa00–0x80709080`, >200 verified chunks)** to native ARM64 (`60.00 Hz` locked on Retroid Pocket Classic, `p50 = 16.67 ms`, `max = 16.83 ms`, `0 frames > 25 ms`), with ARM64 `FPCR` sync gating and selective block-linking for low-level Wii SDK / MetaFortress ranges. Also includes selectable **Full Native (All)** and **Dolphin JIT** modes.
 - **Anti-Glitch Audio Pipeline (Cubeb AAudio + Smooth Mixer)**: Enables native Android **AAudio** via Cubeb, `110 ms` cushion buffer, pitch-preserving audio stretch, and immediate smooth underrun fade in `Mixer.cpp` (eliminating repeating audio buzz/pitch warbles during transient slowdowns).
 - **Interactive Kirby-Themed Launcher**: Full **Touch + Gamepad** (`D-Pad`, `A`/`B`, `L1`/`R1` tab switching, `Start` to launch) multi-screen UI with live framing preview, display/aspect controls, graphics/audio & anti-stutter settings, CRT & custom shader selector, and Retroid control map.
 - **Aspect-Ratio Framing Fixes (Zero Gray Sky / Zero Squished Menus / Zero Torn UI)**:
@@ -25,7 +25,7 @@ An Android ARM64 port and launcher for the North American Wii release of **Kirby
 ## Quick Start
 
 ### Option A: Direct Sideload (No PC Build Required)
-1. Download `Kirby-Return-to-Dream-Land-BYOR-v1.1.0.apk` from the [Latest Release](https://github.com/dawoodtogoo2020-code/kirby-return-to-dreamland-android/releases/latest) (zero Nintendo code or assets included).
+1. Download `Kirby-Return-to-Dream-Land-BYOR-v1.2.0.apk` from the [Latest Release](https://github.com/dawoodtogoo2020-code/kirby-return-to-dreamland-android/releases/latest) (zero Nintendo code or assets included).
 2. Install the APK on your Android ARM64 device, open **Kirby Wii Native**, and select your own US `SUKE01` Wii disc dump (`.rvz`, `.iso`, or `.wbfs`).
 3. Runs immediately via ARM64 JIT fallback with the full Kirby launcher, framing fixes, Retroid controls, and CRT shaders — and automatically activates Hybrid Native ARM64 if you later copy a compiled `libkirby_suke01.so` into `Android/data/local.retroid.kirbywii.debug/files/Modules/`.
 

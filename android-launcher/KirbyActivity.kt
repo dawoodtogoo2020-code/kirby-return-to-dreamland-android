@@ -76,7 +76,7 @@ class KirbyActivity : AppCompatActivity() {
         "Full Native (All)",
         "Dolphin JIT"
     )
-    private val audioBufferValues = listOf(80 to "80 ms", 110 to "110 ms (Smooth)", 140 to "140 ms")
+    private val audioBufferValues = listOf(100 to "100 ms", 140 to "140 ms (Smooth)", 180 to "180 ms")
     private val msaaValues = listOf(1 to "Off", 2 to "2× MSAA", 4 to "4× MSAA")
     private val anisoValues = listOf(-1 to "Auto", 0 to "1×", 1 to "2×", 2 to "4×", 3 to "8×", 4 to "16×")
     private val builtInShaders = listOf(
@@ -175,25 +175,25 @@ class KirbyActivity : AppCompatActivity() {
             ready = true
             syncBundledShaders()
             if (Build.MODEL.equals("Retroid Pocket Classic", ignoreCase = true) &&
-                !prefs.getBoolean("retroid-v5-defaults-configured", false)
+                !prefs.getBoolean("retroid-v6-defaults-configured", false)
             ) {
                 if (prefs.all.isEmpty()) {
                     applyOptimalRetroidPreset(showNotice = false)
                 } else {
-                    // Upgrade existing Retroid installs: anti-glitch Cubeb AAudio + 110 ms buffer +
-                    // pitch-preserving stretch, Wii 16:9 + uniform 2D/3D framing, no benchmark log.
+                    // Upgrade existing Retroid installs: Cubeb AAudio + 140 ms cushion +
+                    // click-free underrun hysteresis, Native Kirby Engine, Wii 16:9, no bench log.
                     BooleanSetting.SYSCONF_WIDESCREEN.setBoolean(NativeConfig.LAYER_BASE, true)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "KirbyHudAspectFix", true)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "GFX", "Settings", "LogRenderTimeToFile", false)
                     NativeConfig.setString(NativeConfig.LAYER_BASE, "Dolphin", "DSP", "Backend", "Cubeb")
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "DSP", "DSPThread", true)
-                    NativeConfig.setInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioBufferSize", 110)
+                    NativeConfig.setInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioBufferSize", 140)
                     NativeConfig.setInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioLatency", 20)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioPreservePitch", true)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioFillGaps", true)
                     NativeConfig.save(NativeConfig.LAYER_BASE)
                 }
-                prefs.edit().putBoolean("retroid-v5-defaults-configured", true).apply()
+                prefs.edit().putBoolean("retroid-v6-defaults-configured", true).apply()
             }
             renderCurrentScreen(focusDefault = true)
         }
@@ -676,7 +676,7 @@ class KirbyActivity : AppCompatActivity() {
             NativeConfig.save(NativeConfig.LAYER_BASE)
             renderCurrentScreen(focusDefault = false)
         })
-        val curAudioBuf = if (ready) NativeConfig.getInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioBufferSize", 110) else 110
+        val curAudioBuf = if (ready) NativeConfig.getInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioBufferSize", 140) else 140
         val curAudioBufIdx = audioBufferValues.indexOfFirst { it.first == curAudioBuf }.let { if (it < 0) 1 else it }
         audioCard.addView(subLabel("Audio Cushion Buffer"))
         audioCard.addView(chipGrid("audio_buf", audioBufferValues.map { it.second }, curAudioBufIdx, columns = 3) { idx ->
@@ -1318,10 +1318,10 @@ class KirbyActivity : AppCompatActivity() {
         NativeConfig.setBoolean(base, "Dolphin", "Core", "KirbyHudAspectFix", true)
         NativeConfig.setBoolean(base, "Dolphin", "Core", "CPUThread", true)
         NativeConfig.setBoolean(base, "Dolphin", "Core", "SyncOnSkipIdle", true)
-        // Audio smoothness (Cubeb AAudio + 110ms cushion + pitch-preserving stretch)
+        // Audio smoothness (Cubeb AAudio + 140ms cushion + pitch-preserving stretch)
         NativeConfig.setString(base, "Dolphin", "DSP", "Backend", "Cubeb")
         NativeConfig.setBoolean(base, "Dolphin", "DSP", "DSPThread", true)
-        NativeConfig.setInt(base, "Dolphin", "Core", "AudioBufferSize", 110)
+        NativeConfig.setInt(base, "Dolphin", "Core", "AudioBufferSize", 140)
         NativeConfig.setInt(base, "Dolphin", "Core", "AudioLatency", 20)
         NativeConfig.setBoolean(base, "Dolphin", "Core", "AudioPreservePitch", true)
         NativeConfig.setBoolean(base, "Dolphin", "Core", "AudioFillGaps", true)

@@ -45,35 +45,35 @@ index d60f6c5..f7a54a4 100644
  
  void JitArm64::SetOptimizationEnabled(bool enabled)
 diff --git a/Source/Core/Core/PowerPC/JitArm64/JitAsm.cpp b/Source/Core/Core/PowerPC/JitArm64/JitAsm.cpp
-index 50b60dd..13bf121 100644
+index 50b60dd..56332f0 100644
 --- a/Source/Core/Core/PowerPC/JitArm64/JitAsm.cpp
 +++ b/Source/Core/Core/PowerPC/JitArm64/JitAsm.cpp
-@@ -112,19 +112,16 @@ void JitArm64::GenerateAsm()
+@@ -112,17 +112,20 @@ void JitArm64::GenerateAsm()
    const bool static_recomp_yield = IsStaticRecompFallback() && JitArm64StaticRecompEnabled();
    if (static_recomp_yield)
    {
 -    // Fixed AOT ranges for this disc. An ordinary JIT block outside both
 -    // intervals needs no C++ call before its normal dispatch.
--    FixupBranch skip_native_query, in_input;
 +    // Fast inline ARM64 range check for Kirby Native Engine mode:
-+    // low-level Wii SDK blocks below GAME_NATIVE_START skip the C++ yield query entirely.
-+    FixupBranch skip_native_query;
++    // skips the C++ yield query for Wii SDK / archive loader blocks outside
++    // [INPUT_START..INPUT_END) and [GAME_NATIVE_START..GAME_NATIVE_END).
+     FixupBranch skip_native_query, in_input;
      const bool hybrid = StaticRecompUsesKirbyHybrid();
      if (hybrid)
      {
--      SUBI2R(ARM64Reg::W8, DISPATCHER_PC, StaticRecompCore::INPUT_START, ARM64Reg::W9);
+       SUBI2R(ARM64Reg::W8, DISPATCHER_PC, StaticRecompCore::INPUT_START, ARM64Reg::W9);
 -      CMPI2R(ARM64Reg::W8, StaticRecompCore::INPUT_END - StaticRecompCore::INPUT_START, ARM64Reg::W9);
--      in_input = B(CC_LO);
++      CMPI2R(ARM64Reg::W8, StaticRecompCore::INPUT_END - StaticRecompCore::INPUT_START,
++             ARM64Reg::W9);
+       in_input = B(CC_LO);
 -      SUBI2R(ARM64Reg::W8, DISPATCHER_PC, StaticRecompCore::HERO_START, ARM64Reg::W9);
 -      CMPI2R(ARM64Reg::W8, StaticRecompCore::HERO_END - StaticRecompCore::HERO_START, ARM64Reg::W9);
 +      SUBI2R(ARM64Reg::W8, DISPATCHER_PC, StaticRecompCore::GAME_NATIVE_START, ARM64Reg::W9);
 +      CMPI2R(ARM64Reg::W8, StaticRecompCore::GAME_NATIVE_END - StaticRecompCore::GAME_NATIVE_START,
 +             ARM64Reg::W9);
        skip_native_query = B(CC_HS);
--      SetJumpTarget(in_input);
+       SetJumpTarget(in_input);
      }
-     ABI_CallFunction(&StaticRecompShouldYieldAt, DISPATCHER_PC);
-     // Write the PC back before we can leave. JitArm64 keeps the PC in
 diff --git a/Source/Core/Core/PowerPC/JitCommon/JitBase.cpp b/Source/Core/Core/PowerPC/JitCommon/JitBase.cpp
 index 753e50b..93a9d36 100644
 --- a/Source/Core/Core/PowerPC/JitCommon/JitBase.cpp
@@ -118,32 +118,34 @@ index 60a7da3..7df8076 100644
  }
  
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
-index eb9098b..634fda5 100644
+index eb9098b..6c3fee9 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
-@@ -52,14 +52,15 @@ public:
+@@ -52,14 +52,19 @@ public:
    void SingleStep() override;
    bool IsModuleActive() const;
    bool UsesKirbyHybrid() const { return m_hybrid; }
 -  // SUKE01 rev 0. Controller input and hero animation, movement and map collision.
--  static constexpr u32 INPUT_START = 0x801a6a00;
--  static constexpr u32 INPUT_END = 0x801aaa00;
++  // SUKE01 rev 0: Controller input (0x801a6a00..0x801aaa00) plus the entire
++  // clean gameplay/hero/enemy/boss/stage/camera/UI engine (0x8024aa00..0x80709080,
++  // ~2.8 MB / ~180 verified chunks) run as statically recompiled native ARM64,
++  // while Wii SDK/NW4R and the MetaFortress-interleaved archive loader region
++  // (0x80126a00..0x8024aa00) stay on fastmem+linked JIT so area loads never hitch.
+   static constexpr u32 INPUT_START = 0x801a6a00;
+   static constexpr u32 INPUT_END = 0x801aaa00;
 -  static constexpr u32 HERO_START = 0x804e6a00;
 -  static constexpr u32 HERO_END = 0x804eea00;
-+  // SUKE01 rev 0: Entire HAL Laboratory Kirby game engine (0x80126a00..0x80709080)
-+  // runs as statically recompiled native ARM64 (~3.3 MB / >200 verified chunks) at
-+  // locked 60.00 Hz, while Nintendo Wii SDK & NW4R middleware (0x80004000..0x80126a00)
-+  // and MetaFortress fallback chunks run on fastmem + selectively-linked JIT.
-+  static constexpr u32 GAME_NATIVE_START = 0x80126a00;
++  static constexpr u32 GAME_NATIVE_START = 0x8024aa00;
 +  static constexpr u32 GAME_NATIVE_END = 0x80709080;
    static constexpr bool HybridNativeAddress(u32 pc)
    {
 -    return (pc >= INPUT_START && pc < INPUT_END) || (pc >= HERO_START && pc < HERO_END);
-+    return pc >= GAME_NATIVE_START && pc < GAME_NATIVE_END;
++    return (pc >= GAME_NATIVE_START && pc < GAME_NATIVE_END) ||
++           (pc >= INPUT_START && pc < INPUT_END);
    }
    bool DispatchableAt(u32 address);
    bool FastDispatchableAt(u32 address);
-@@ -70,11 +71,11 @@ public:
+@@ -70,11 +75,11 @@ public:
    void Jit(u32 em_address) override {}
    bool HandleFault(uintptr_t address, SContext* ctx) override
    {
