@@ -37,9 +37,11 @@ git -C "$core" checkout --quiet --detach FETCH_HEAD
   git submodule update --init --recursive --depth 1 --jobs 4 -- Externals/cubeb/cubeb Externals/libadrenotools DolRecomp
   git apply "$here/runtime.patch"
   git apply "$here/hybrid.patch"
+  git apply "$here/native-engine.patch"
   git apply "$here/framing.patch"
   git apply "$here/presentation.patch"
   git apply "$here/shader-priority.patch"
+  git apply "$here/audio-smoothness.patch"
 )
 python3 "$here/../android-launcher/apply.py" "$core"
 android="$core/Source/Android"

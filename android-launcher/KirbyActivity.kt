@@ -72,10 +72,11 @@ class KirbyActivity : AppCompatActivity() {
         0 to "Synchronous"
     )
     private val engineLabels = listOf(
-        "Hybrid · Native+JIT",
-        "Dolphin JIT",
-        "Native ARM64 (Exp)"
+        "Native Kirby Engine",
+        "Full Native (All)",
+        "Dolphin JIT"
     )
+    private val audioBufferValues = listOf(80 to "80 ms", 110 to "110 ms (Smooth)", 140 to "140 ms")
     private val msaaValues = listOf(1 to "Off", 2 to "2× MSAA", 4 to "4× MSAA")
     private val anisoValues = listOf(-1 to "Auto", 0 to "1×", 1 to "2×", 2 to "4×", 3 to "8×", 4 to "16×")
     private val builtInShaders = listOf(
@@ -174,19 +175,25 @@ class KirbyActivity : AppCompatActivity() {
             ready = true
             syncBundledShaders()
             if (Build.MODEL.equals("Retroid Pocket Classic", ignoreCase = true) &&
-                !prefs.getBoolean("retroid-v4-defaults-configured", false)
+                !prefs.getBoolean("retroid-v5-defaults-configured", false)
             ) {
                 if (prefs.all.isEmpty()) {
                     applyOptimalRetroidPreset(showNotice = false)
                 } else {
-                    // Upgrade existing Retroid installs: keep Wii in 16:9 (Kirby hard-letterboxes 4:3),
-                    // disable benchmark logging, and enable ultrawide UI correction.
+                    // Upgrade existing Retroid installs: anti-glitch Cubeb AAudio + 110 ms buffer +
+                    // pitch-preserving stretch, Wii 16:9 + uniform 2D/3D framing, no benchmark log.
                     BooleanSetting.SYSCONF_WIDESCREEN.setBoolean(NativeConfig.LAYER_BASE, true)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "KirbyHudAspectFix", true)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "GFX", "Settings", "LogRenderTimeToFile", false)
+                    NativeConfig.setString(NativeConfig.LAYER_BASE, "Dolphin", "DSP", "Backend", "Cubeb")
+                    NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "DSP", "DSPThread", true)
+                    NativeConfig.setInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioBufferSize", 110)
+                    NativeConfig.setInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioLatency", 20)
+                    NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioPreservePitch", true)
+                    NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioFillGaps", true)
                     NativeConfig.save(NativeConfig.LAYER_BASE)
                 }
-                prefs.edit().putBoolean("retroid-v4-defaults-configured", true).apply()
+                prefs.edit().putBoolean("retroid-v5-defaults-configured", true).apply()
             }
             renderCurrentScreen(focusDefault = true)
         }
@@ -348,7 +355,7 @@ class KirbyActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = KirbyDrawables.roundedCard(this@KirbyActivity, KirbyColors.SURFACE, KirbyColors.STROKE_PINK, 20f, 1.5f)
-            setPadding(dp(15), dp(14), dp(15), dp(14))
+            setPadding(dp(14), dp(11), dp(14), dp(11))
         }
 
         val coverFrame = FrameLayout(this).apply {
@@ -361,8 +368,8 @@ class KirbyActivity : AppCompatActivity() {
             setImageResource(R.drawable.kirby_cover)
             scaleType = ImageView.ScaleType.CENTER_CROP
             contentDescription = "Kirby's Return to Dream Land Cover Art"
-        }, FrameLayout.LayoutParams(dp(120), dp(168)))
-        hero.addView(coverFrame, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(18) })
+        }, FrameLayout.LayoutParams(dp(106), dp(148)))
+        hero.addView(coverFrame, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(16) })
 
         val rightCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         rightCol.addView(TextView(this).apply {
@@ -442,7 +449,7 @@ class KirbyActivity : AppCompatActivity() {
             ) { switchScreen(Screen.GRAPHICS) },
             LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(7) }
         )
-        col.addView(row1, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        col.addView(row1, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row2.addView(
@@ -641,16 +648,16 @@ class KirbyActivity : AppCompatActivity() {
         coreCard.addView(chipGrid("engine", engineLabels, if (ready) selectedEngineUiIndex() else 0, columns = 3) { idx ->
             if (!ready) return@chipGrid
             when (idx) {
-                0 -> { // Hybrid Native Hero/Input + JIT
+                0 -> { // Native Kirby Engine (~3.3 MB HAL game code native ARM64 + fast SDK JIT — 60 FPS)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "StaticRecompModule", true)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "KirbyHybrid", true)
                 }
-                1 -> { // Pure Dolphin JIT
-                    NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "StaticRecompModule", false)
+                1 -> { // Full Native ARM64 (Game + Wii SDK/NW4R)
+                    NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "StaticRecompModule", true)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "KirbyHybrid", false)
                 }
-                2 -> { // Full Native ARM64 Recomp (Experimental)
-                    NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "StaticRecompModule", true)
+                2 -> { // Pure Dolphin JIT
+                    NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "StaticRecompModule", false)
                     NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "KirbyHybrid", false)
                 }
             }
@@ -658,6 +665,47 @@ class KirbyActivity : AppCompatActivity() {
             renderCurrentScreen(focusDefault = false)
         })
         col.addView(coreCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+
+        // Audio Smoothness (Anti-Glitch on Slowdown)
+        val audioCard = sectionCard("Audio Smoothness & Anti-Glitch")
+        val isCubeb = !ready || NativeConfig.getString(NativeConfig.LAYER_BASE, "Dolphin", "DSP", "Backend", "Cubeb").equals("Cubeb", ignoreCase = true)
+        audioCard.addView(subLabel("Audio Backend"))
+        audioCard.addView(chipGrid("audio_backend", listOf("Cubeb · AAudio (Recommended)", "OpenSLES (Legacy)"), if (isCubeb) 0 else 1, columns = 2) { idx ->
+            if (!ready) return@chipGrid
+            NativeConfig.setString(NativeConfig.LAYER_BASE, "Dolphin", "DSP", "Backend", if (idx == 0) "Cubeb" else "OpenSLES")
+            NativeConfig.save(NativeConfig.LAYER_BASE)
+            renderCurrentScreen(focusDefault = false)
+        })
+        val curAudioBuf = if (ready) NativeConfig.getInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioBufferSize", 110) else 110
+        val curAudioBufIdx = audioBufferValues.indexOfFirst { it.first == curAudioBuf }.let { if (it < 0) 1 else it }
+        audioCard.addView(subLabel("Audio Cushion Buffer"))
+        audioCard.addView(chipGrid("audio_buf", audioBufferValues.map { it.second }, curAudioBufIdx, columns = 3) { idx ->
+            if (!ready) return@chipGrid
+            NativeConfig.setInt(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioBufferSize", audioBufferValues[idx].first)
+            NativeConfig.save(NativeConfig.LAYER_BASE)
+            renderCurrentScreen(focusDefault = false)
+        })
+        audioCard.addView(toggleRow(
+            tagId = "tog_audio_pitch",
+            title = "Pitch-Preserving Audio Stretch",
+            subtitle = "Prevents pitch warble and audio glitches during brief frame drops",
+            checked = !ready || NativeConfig.getBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioPreservePitch", true)
+        ) { value ->
+            NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioPreservePitch", value)
+            NativeConfig.save(NativeConfig.LAYER_BASE)
+            renderCurrentScreen(focusDefault = false)
+        })
+        audioCard.addView(toggleRow(
+            tagId = "tog_audio_gaps",
+            title = "Smooth Underrun Crossfade",
+            subtitle = "Gently fades audio gaps instead of hard clicks or repeating buzz",
+            checked = !ready || NativeConfig.getBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioFillGaps", true)
+        ) { value ->
+            NativeConfig.setBoolean(NativeConfig.LAYER_BASE, "Dolphin", "Core", "AudioFillGaps", value)
+            NativeConfig.save(NativeConfig.LAYER_BASE)
+            renderCurrentScreen(focusDefault = false)
+        })
+        col.addView(audioCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
         // Shader Compilation & Anti-Stutter
         val shaderCard = sectionCard("Shader Compilation & Stutter Prevention")
@@ -901,7 +949,7 @@ class KirbyActivity : AppCompatActivity() {
             isFocusable = true
             isClickable = true
             background = KirbyDrawables.focusableCard(this@KirbyActivity)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { onClick() }
             attachFocusScale(this, 1.02f)
         }
@@ -1225,8 +1273,8 @@ class KirbyActivity : AppCompatActivity() {
 
     private fun selectedEngineUiIndex(): Int {
         val base = NativeConfig.LAYER_BASE
-        if (!NativeConfig.getBoolean(base, "Dolphin", "Core", "StaticRecompModule", true)) return 1
-        return if (NativeConfig.getBoolean(base, "Dolphin", "Core", "KirbyHybrid", false)) 0 else 2
+        if (!NativeConfig.getBoolean(base, "Dolphin", "Core", "StaticRecompModule", true)) return 2
+        return if (NativeConfig.getBoolean(base, "Dolphin", "Core", "KirbyHybrid", true)) 0 else 1
     }
 
     private fun currentBackendLabel(): String =
@@ -1251,9 +1299,9 @@ class KirbyActivity : AppCompatActivity() {
     }
 
     private fun currentEngineShort(): String = when (selectedEngineUiIndex()) {
-        0 -> "Hybrid Native+JIT"
-        1 -> "Dolphin JIT"
-        else -> "Native ARM64"
+        0 -> "Native Kirby Engine"
+        1 -> "Full Native (All)"
+        else -> "Dolphin JIT"
     }
 
     private fun currentDiscFileName(): String {
@@ -1270,7 +1318,13 @@ class KirbyActivity : AppCompatActivity() {
         NativeConfig.setBoolean(base, "Dolphin", "Core", "KirbyHudAspectFix", true)
         NativeConfig.setBoolean(base, "Dolphin", "Core", "CPUThread", true)
         NativeConfig.setBoolean(base, "Dolphin", "Core", "SyncOnSkipIdle", true)
+        // Audio smoothness (Cubeb AAudio + 110ms cushion + pitch-preserving stretch)
+        NativeConfig.setString(base, "Dolphin", "DSP", "Backend", "Cubeb")
         NativeConfig.setBoolean(base, "Dolphin", "DSP", "DSPThread", true)
+        NativeConfig.setInt(base, "Dolphin", "Core", "AudioBufferSize", 110)
+        NativeConfig.setInt(base, "Dolphin", "Core", "AudioLatency", 20)
+        NativeConfig.setBoolean(base, "Dolphin", "Core", "AudioPreservePitch", true)
+        NativeConfig.setBoolean(base, "Dolphin", "Core", "AudioFillGaps", true)
         StringSetting.MAIN_GFX_BACKEND.setString(base, "Vulkan")
         // Display framing & resolution
         IntSetting.GFX_EFB_SCALE.setInt(base, 1)

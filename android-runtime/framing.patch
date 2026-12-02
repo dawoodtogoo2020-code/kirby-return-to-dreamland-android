@@ -1,5 +1,5 @@
 diff --git a/Source/Core/VideoCommon/VertexManagerBase.cpp b/Source/Core/VideoCommon/VertexManagerBase.cpp
-index 2bc6d58..441aad2 100644
+index 2bc6d58..862f3f9 100644
 --- a/Source/Core/VideoCommon/VertexManagerBase.cpp
 +++ b/Source/Core/VideoCommon/VertexManagerBase.cpp
 @@ -3,6 +3,7 @@
@@ -18,14 +18,15 @@ index 2bc6d58..441aad2 100644
  #include "Core/DolphinAnalytics.h"
  #include "Core/HW/SystemTimers.h"
  #include "Core/System.h"
-@@ -78,6 +80,51 @@ constexpr Common::EnumMap<PrimitiveType, Primitive::GX_DRAW_POINTS> primitive_fr
+@@ -78,6 +80,53 @@ constexpr Common::EnumMap<PrimitiveType, Primitive::GX_DRAW_POINTS> primitive_fr
  // Just in case any game decides to take this into account, we do both these
  // tests with a large amount of slop.
  
 +// Detect full-frame orthographic passes (clears, fades, sky backdrops) so they
 +// continue to cover the entire ultrawide frame while all 2D UI, dialogue boxes,
 +// pause menus, and HUD draws scale uniformly without splitting multi-quad widgets.
-+static bool IsKirbyFullscreenOrthoQuad(const PortableVertexDeclaration& format)
++static bool IsKirbyFullscreenOrthoQuad(const PortableVertexDeclaration& format,
++                                       bool full_width_only = false)
 +{
 +  const auto& projection = xfmem.projection.rawProjection;
 +  std::array<float, 3> x{};
@@ -49,16 +50,17 @@ index 2bc6d58..441aad2 100644
 +
 +  const auto [x0, x1] = std::minmax_element(x.begin(), x.end());
 +  const auto [y0, y1] = std::minmax_element(y.begin(), y.end());
++  if (full_width_only)
++    return (*x1 - *x0) >= 1.96f;
 +  return (*x1 - *x0) >= 1.96f && (*y1 - *y0) >= 1.96f;
 +}
 +
-+static void SetKirbyUltrawideUiProjection(VertexShaderManager& shader, bool fit_ultrawide)
++static void SetKirbyUiProjection(VertexShaderManager& shader, float sx, float sy)
 +{
 +  const auto& original = xfmem.projection.rawProjection;
-+  const float sx = fit_ultrawide ? g_ActiveConfig.fAspectRatioHackW : 1.0f;
 +  auto& matrix = shader.constants.projection;
 +  const float4 row_x{original[0] * sx, 0.0f, 0.0f, original[1] * sx};
-+  const float4 row_y{0.0f, original[2], 0.0f, original[3]};
++  const float4 row_y{0.0f, original[2] * sy, 0.0f, original[3] * sy};
 +  if (matrix[0] != row_x || matrix[1] != row_y)
 +  {
 +    matrix[0] = row_x;
@@ -70,23 +72,25 @@ index 2bc6d58..441aad2 100644
  static float CalculateProjectionViewportRatio(const Projection::Raw& projection,
                                                const Viewport& viewport)
  {
-@@ -562,6 +609,7 @@ void VertexManagerBase::Flush()
+@@ -562,6 +611,8 @@ void VertexManagerBase::Flush()
    std::vector<std::string> texture_names;
    Common::SmallVector<u32, 8> texture_units;
    std::array<SamplerState, 8> samplers;
 +  bool sampled_framebuffer_copy = false;
++  bool has_texture = false;
    if (!m_cull_all)
    {
      if (!g_ActiveConfig.bGraphicMods)
-@@ -571,6 +619,7 @@ void VertexManagerBase::Flush()
+@@ -571,6 +622,8 @@ void VertexManagerBase::Flush()
          const auto cache_entry = g_texture_cache->Load(i);
          if (!cache_entry)
            continue;
++        has_texture = true;
 +        sampled_framebuffer_copy |= cache_entry->IsCopy();
          const float custom_tex_scale = cache_entry->GetWidth() / float(cache_entry->native_width);
          samplers[i] = TextureCacheBase::GetSamplerState(
              i, custom_tex_scale, cache_entry->is_custom_tex, cache_entry->has_arbitrary_mips);
-@@ -583,6 +632,7 @@ void VertexManagerBase::Flush()
+@@ -583,6 +636,7 @@ void VertexManagerBase::Flush()
          const auto cache_entry = g_texture_cache->Load(i);
          if (cache_entry)
          {
@@ -94,19 +98,36 @@ index 2bc6d58..441aad2 100644
            if (!Common::Contains(texture_names, cache_entry->texture_info_name))
            {
              texture_names.push_back(cache_entry->texture_info_name);
-@@ -597,6 +647,16 @@ void VertexManagerBase::Flush()
+@@ -597,6 +651,33 @@ void VertexManagerBase::Flush()
      }
    }
    vertex_shader_manager.SetConstants(texture_names, xf_state_manager);
 +  if (!m_cull_all && g_ActiveConfig.bWidescreenHack && !g_ActiveConfig.bGraphicMods &&
 +      g_ActiveConfig.aspect_mode == AspectMode::CustomStretch &&
 +      xfmem.projection.type == ProjectionType::Orthographic &&
-+      g_ActiveConfig.fAspectRatioHackW < 0.99f &&
 +      Config::Get(Config::MAIN_KIRBY_HUD_ASPECT_FIX))
 +  {
-+    const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
-+    const bool fit = !sampled_framebuffer_copy && !IsKirbyFullscreenOrthoQuad(format);
-+    SetKirbyUltrawideUiProjection(vertex_shader_manager, fit);
++    const bool is_ultrawide = g_ActiveConfig.fAspectRatioHackW < 0.99f;
++    const bool is_narrow = g_ActiveConfig.fAspectRatioHackH < 0.99f;
++    if (is_ultrawide)
++    {
++      const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
++      const bool fit = !sampled_framebuffer_copy && !IsKirbyFullscreenOrthoQuad(format);
++      SetKirbyUiProjection(vertex_shader_manager, fit ? g_ActiveConfig.fAspectRatioHackW : 1.0f,
++                           1.0f);
++    }
++    else if (is_narrow)
++    {
++      // Keep untextured full-width cinema letterbox bars / fades / clears and EFB copies
++      // covering the full panel, while scaling all 2D menus, FMVs, dialogue boxes, and HUD
++      // (including narrow untextured sub-widgets like health bars) uniformly so circles stay round.
++      const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
++      const bool is_fullwidth_untextured =
++          !has_texture && IsKirbyFullscreenOrthoQuad(format, /*full_width_only=*/true);
++      const bool fit = !sampled_framebuffer_copy && !is_fullwidth_untextured;
++      SetKirbyUiProjection(vertex_shader_manager, 1.0f,
++                           fit ? g_ActiveConfig.fAspectRatioHackH : 1.0f);
++    }
 +  }
    if (!bpmem.genMode.zfreeze)
    {

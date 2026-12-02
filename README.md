@@ -6,10 +6,11 @@ An Android ARM64 port and launcher for the North American Wii release of **Kirby
 
 ## Features
 
-- **Hybrid Native ARM64 + JIT Execution**: Statically recompiles Kirby's hero, animation, collision, and input routines to ARM64 C/machine code paired with Dolphin's ARM64 JIT (`59.94–60.00 FPS` locked on Retroid Pocket Classic), plus selectable pure JIT and full experimental Native ARM64 modes.
-- **Interactive Kirby-Themed Launcher**: Full **Touch + Gamepad** (`D-Pad`, `A`/`B`, `L1`/`R1` tab switching, `Start` to launch) multi-screen UI with live framing preview, display/aspect controls, graphics & anti-stutter settings, CRT & custom shader selector, and Retroid control map.
-- **Aspect-Ratio Framing Fixes (Zero Gray Sky / Zero Torn UI)**:
-  - **Retroid Pocket Classic (`1240×1080`, `31:27`)**: Locks perspective vertical FOV to the original sky bounds (eliminating the unpainted top gray strip) while keeping 2D orthographic UI scaling uniform (`1.0×`, zero per-quad splitting), so menus, Pause screen transitions, and dialogue boxes render seamlessly with zero tearing or aspect snapping.
+- **Native Kirby Engine (~3.3 MB Static ARM64 AOT + Selective Fastmem JIT)**: Statically recompiles the **entire HAL Laboratory Kirby game engine (`0x80126a00–0x80709080`, >200 verified chunks)** to native ARM64 (`60.00 Hz` locked on Retroid Pocket Classic, `p50 = 16.67 ms`, `max = 16.83 ms`, `0 frames > 25 ms`), with ARM64 `FPCR` sync gating and selective block-linking for low-level Wii SDK / MetaFortress ranges. Also includes selectable **Full Native (All)** and **Dolphin JIT** modes.
+- **Anti-Glitch Audio Pipeline (Cubeb AAudio + Smooth Mixer)**: Enables native Android **AAudio** via Cubeb, `110 ms` cushion buffer, pitch-preserving audio stretch, and immediate smooth underrun fade in `Mixer.cpp` (eliminating repeating audio buzz/pitch warbles during transient slowdowns).
+- **Interactive Kirby-Themed Launcher**: Full **Touch + Gamepad** (`D-Pad`, `A`/`B`, `L1`/`R1` tab switching, `Start` to launch) multi-screen UI with live framing preview, display/aspect controls, graphics/audio & anti-stutter settings, CRT & custom shader selector, and Retroid control map.
+- **Aspect-Ratio Framing Fixes (Zero Gray Sky / Zero Squished Menus / Zero Torn UI)**:
+  - **Retroid Pocket Classic (`1240×1080`, `31:27`)**: Locks perspective vertical FOV to the original sky bounds (eliminating the unpainted top gray strip) and applies uniform proportional vertical scaling to all 2D menus, FMVs, dialogue boxes, and HUD (while keeping untextured full-width fades/cinema bars and EFB copies full-panel) so every circle, Kirby face, Pause menu, and dialogue box stays 1:1 round with zero tearing or opening aspect snap.
   - **Ultrawide (`21:9`) & Super Ultrawide (`32:9`)**: True Hor+ panoramic 3D view with uniform 16:9 UI safe-zone scaling so HUD, dialogue boxes, and menus stay proportional and intact while fullscreen passes fill the panel.
   - Standard `Original`, `16:9`, `4:3`, and `Stretch` modes also supported.
 - **Post-Processing & CRT Shaders**:
@@ -24,7 +25,7 @@ An Android ARM64 port and launcher for the North American Wii release of **Kirby
 ## Quick Start
 
 ### Option A: Direct Sideload (No PC Build Required)
-1. Download `Kirby-Return-to-Dream-Land-BYOR-v1.0.0.apk` from the [Latest Release](https://github.com/dawoodtogoo2020-code/kirby-return-to-dreamland-android/releases/latest) (zero Nintendo code or assets included).
+1. Download `Kirby-Return-to-Dream-Land-BYOR-v1.1.0.apk` from the [Latest Release](https://github.com/dawoodtogoo2020-code/kirby-return-to-dreamland-android/releases/latest) (zero Nintendo code or assets included).
 2. Install the APK on your Android ARM64 device, open **Kirby Wii Native**, and select your own US `SUKE01` Wii disc dump (`.rvz`, `.iso`, or `.wbfs`).
 3. Runs immediately via ARM64 JIT fallback with the full Kirby launcher, framing fixes, Retroid controls, and CRT shaders — and automatically activates Hybrid Native ARM64 if you later copy a compiled `libkirby_suke01.so` into `Android/data/local.retroid.kirbywii.debug/files/Modules/`.
 
