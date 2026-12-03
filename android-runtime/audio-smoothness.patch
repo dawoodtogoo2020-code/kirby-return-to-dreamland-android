@@ -43,10 +43,26 @@ index 0cdf7f3..5133f1a 100644
  long CubebStream::DataCallback(cubeb_stream* stream, void* user_data, const void* /*input_buffer*/,
                                 void* output_buffer, long num_frames)
 diff --git a/Source/Core/AudioCommon/Mixer.cpp b/Source/Core/AudioCommon/Mixer.cpp
-index a57b602..8f5750b 100644
+index a57b602..ed67ee6 100644
 --- a/Source/Core/AudioCommon/Mixer.cpp
 +++ b/Source/Core/AudioCommon/Mixer.cpp
-@@ -75,6 +75,27 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
+@@ -63,6 +63,15 @@ void Mixer::DoState(PointerWrap& p)
+ // Executed from sound stream thread
+ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
+ {
++  // Peripheral FIFOs often receive no audio for the entire session. Until the
++  // first granule arrives both overlap buffers and quantization error are zero.
++  if (!m_started_mixing)
++  {
++    if (m_queue_head.load(std::memory_order_acquire) == 0)
++      return;
++    m_started_mixing = true;
++  }
++
+   constexpr u32 INDEX_HALF = 0x80000000;
+   constexpr DT_s FADE_IN_RC = DT_s(0.008);
+   constexpr DT_s FADE_OUT_RC = DT_s(0.064);
+@@ -75,6 +84,26 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
    if (!m_mixer->m_config_audio_preserve_pitch && 0 < emulation_speed && emulation_speed != 1.0)
      in_sample_rate *= emulation_speed;
  
@@ -59,12 +75,11 @@ index a57b602..8f5750b 100644
 +      std::clamp((buffer_size_samples) / (GRANULE_SIZE >> 1), static_cast<std::size_t>(4),
 +                 static_cast<std::size_t>(MAX_GRANULE_QUEUE_SIZE));
 +
-+  // Gentle Dynamic Rate Control (±2.5%) absorbs transition-screen slowdowns and
-+  // post-load catch-up bursts smoothly without audible pitch shift or buffer jumps.
++  // Resampling to regulate queue depth changes pitch. Only do this when allowed.
 +  const std::size_t cur_head = m_queue_head.load(std::memory_order_acquire);
 +  const std::size_t cur_tail = m_queue_tail.load(std::memory_order_acquire);
 +  const std::size_t cur_queued = (cur_head - cur_tail) & GRANULE_QUEUE_MASK;
-+  if (cur_queued > 1 && !m_queue_looping.load(std::memory_order_relaxed))
++  if (!m_mixer->m_config_audio_preserve_pitch && cur_queued > 1 && !m_queue_looping.load(std::memory_order_relaxed))
 +  {
 +    const double target = static_cast<double>(std::max<std::size_t>(4, buffer_size_granules >> 1));
 +    const double error = std::clamp((static_cast<double>(cur_queued) - target) / target, -1.0, 1.0);
@@ -74,7 +89,7 @@ index a57b602..8f5750b 100644
    const double base = static_cast<double>(1 << GRANULE_FRAC_BITS);
    const u32 index_jump = std::lround(base * in_sample_rate / out_sample_rate);
  
-@@ -85,15 +106,6 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
+@@ -85,15 +114,6 @@ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
  
    const StereoPair volume{m_LVolume.load() / 256.0f, m_RVolume.load() / 256.0f};
  
@@ -90,7 +105,7 @@ index a57b602..8f5750b 100644
    bool fade_audio = m_queue_fading.load(std::memory_order_relaxed);
  
    m_granule_queue_size.store(buffer_size_granules, std::memory_order_relaxed);
-@@ -546,8 +558,6 @@ void Mixer::MixerFifo::Enqueue()
+@@ -546,8 +566,6 @@ void Mixer::MixerFifo::Enqueue()
      m_queue[head][i] = m_next_buffer[(i + start_index) & GRANULE_MASK] * GRANULE_WINDOW[i];
  
    m_queue_head.store(next_head, std::memory_order_release);
@@ -99,7 +114,7 @@ index a57b602..8f5750b 100644
  }
  
  bool Mixer::MixerFifo::Dequeue(Granule* granule)
-@@ -556,42 +566,40 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
+@@ -556,42 +574,40 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
    const std::size_t head = m_queue_head.load(std::memory_order_acquire);
    std::size_t tail = m_queue_tail.load(std::memory_order_acquire);
  
@@ -167,3 +182,15 @@ index a57b602..8f5750b 100644
 -  return m_queue_fading.load(std::memory_order_relaxed);
 +  return false;
  }
+diff --git a/Source/Core/AudioCommon/Mixer.h b/Source/Core/AudioCommon/Mixer.h
+index aca334b..e8cfd2e 100644
+--- a/Source/Core/AudioCommon/Mixer.h
++++ b/Source/Core/AudioCommon/Mixer.h
+@@ -142,6 +142,7 @@ private:
+     Granule m_next_buffer{};
+     std::size_t m_next_buffer_index = 0;
+ 
++    bool m_started_mixing = false;  // Accessed only by the consumer.
+     u32 m_current_index = 0;
+     Granule m_front, m_back;
+ 

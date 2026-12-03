@@ -42,6 +42,7 @@ git -C "$core" checkout --quiet --detach FETCH_HEAD
   git apply "$here/presentation.patch"
   git apply "$here/shader-priority.patch"
   git apply "$here/audio-smoothness.patch"
+  git apply "$here/jit-register-aging.patch"
 )
 python3 "$here/../android-launcher/apply.py" "$core"
 android="$core/Source/Android"

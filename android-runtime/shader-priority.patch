@@ -1,5 +1,5 @@
 diff --git a/Source/Core/VideoCommon/AsyncShaderCompiler.cpp b/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
-index 83eaa2e..53dc43f 100644
+index 83eaa2e..d5ff07c 100644
 --- a/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
 +++ b/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
 @@ -4,6 +4,9 @@
@@ -12,7 +12,33 @@ index 83eaa2e..53dc43f 100644
  
  #include "Common/Assert.h"
  #include "Common/Logging/Log.h"
-@@ -206,6 +209,10 @@ void AsyncShaderCompiler::WorkerThreadExit(void* param)
+@@ -41,12 +44,23 @@ void AsyncShaderCompiler::QueueWorkItem(WorkItemPtr item, u32 priority)
+   }
+ }
+ 
+-void AsyncShaderCompiler::RetrieveWorkItems()
++void AsyncShaderCompiler::RetrieveWorkItems(size_t max_items)
+ {
+   std::deque<WorkItemPtr> completed_work;
+   {
+     std::lock_guard guard(m_completed_work_lock);
+-    m_completed_work.swap(completed_work);
++    if (m_completed_work.size() <= max_items)
++    {
++      m_completed_work.swap(completed_work);
++    }
++    else
++    {
++      for (size_t i = 0; i < max_items; ++i)
++      {
++        completed_work.push_back(std::move(m_completed_work.front()));
++        m_completed_work.pop_front();
++      }
++    }
+   }
+ 
+   while (!completed_work.empty())
+@@ -206,6 +220,10 @@ void AsyncShaderCompiler::WorkerThreadExit(void* param)
  void AsyncShaderCompiler::WorkerThreadEntryPoint(void* param)
  {
    Common::SetCurrentThreadName("AsyncShaderCompiler Worker");
@@ -24,10 +50,27 @@ index 83eaa2e..53dc43f 100644
    // Initialize worker thread with backend-specific method.
    if (!WorkerThreadInitWorkerThread(param))
 diff --git a/Source/Core/VideoCommon/AsyncShaderCompiler.h b/Source/Core/VideoCommon/AsyncShaderCompiler.h
-index ffcca0c..55d84ba 100644
+index ffcca0c..2761eb4 100644
 --- a/Source/Core/VideoCommon/AsyncShaderCompiler.h
 +++ b/Source/Core/VideoCommon/AsyncShaderCompiler.h
-@@ -59,6 +59,7 @@ public:
+@@ -7,6 +7,7 @@
+ #include <condition_variable>
+ #include <deque>
+ #include <functional>
++#include <limits>
+ #include <map>
+ #include <memory>
+ #include <mutex>
+@@ -45,7 +46,7 @@ public:
+   // Queues a new work item to the compiler threads. The lower the priority, the sooner
+   // this work item will be compiled, relative to the other work items.
+   void QueueWorkItem(WorkItemPtr item, u32 priority);
+-  void RetrieveWorkItems();
++  void RetrieveWorkItems(size_t max_items = std::numeric_limits<size_t>::max());
+   bool HasPendingWork();
+   bool HasCompletedWork();
+ 
+@@ -59,6 +60,7 @@ public:
    // Needed because of calling virtual methods in shutdown procedure.
    bool StartWorkerThreads(u32 num_worker_threads);
    bool ResizeWorkerThreads(u32 num_worker_threads);
@@ -35,7 +78,7 @@ index ffcca0c..55d84ba 100644
    bool HasWorkerThreads() const;
    void StopWorkerThreads();
  
-@@ -76,6 +77,7 @@ private:
+@@ -76,6 +78,7 @@ private:
  
    std::vector<std::thread> m_worker_threads;
    std::atomic_bool m_worker_thread_start_result{false};
@@ -44,7 +87,7 @@ index ffcca0c..55d84ba 100644
    // A multimap is used to store the work items. We can't use a priority_queue here, because
    // there's no way to obtain a non-const reference, which we need for the unique_ptr.
 diff --git a/Source/Core/VideoCommon/ShaderCache.cpp b/Source/Core/VideoCommon/ShaderCache.cpp
-index 565e4f4..9135a7b 100644
+index 565e4f4..500cc19 100644
 --- a/Source/Core/VideoCommon/ShaderCache.cpp
 +++ b/Source/Core/VideoCommon/ShaderCache.cpp
 @@ -56,6 +56,7 @@ bool ShaderCache::Initialize()
@@ -80,7 +123,7 @@ index 565e4f4..9135a7b 100644
  
    // We don't need to explicitly recompile the individual ubershaders here, as the pipelines
    // UIDs are still be in the map. Therefore, when these are rebuilt, the shaders will also
-@@ -99,7 +105,9 @@ void ShaderCache::Reload()
+@@ -99,12 +105,16 @@ void ShaderCache::Reload()
    CompileMissingPipelines();
    if (g_ActiveConfig.bWaitForShadersBeforeStarting)
      WaitForAsyncCompiler();
@@ -91,3 +134,11 @@ index 565e4f4..9135a7b 100644
  }
  
  void ShaderCache::RetrieveAsyncShaders()
+ {
+-  m_async_shader_compiler->RetrieveWorkItems();
++  // Spread bursts of cache insertions across frames during gameplay. Startup
++  // precompilation and explicit waits still drain the full completion queue.
++  m_async_shader_compiler->RetrieveWorkItems(8);
+ }
+ 
+ void ShaderCache::Shutdown()

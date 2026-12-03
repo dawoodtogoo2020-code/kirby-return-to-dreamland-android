@@ -60,11 +60,11 @@ class KirbyActivity : AppCompatActivity() {
         "16:9",
         "4:3",
         "Stretch",
-        "Retroid Classic",
+        "Native panel",
         "Ultrawide 21:9",
         "Super Wide 32:9"
     )
-    private val scaleLabels = listOf("Auto", "1× Wii", "2× (720p)", "3× (1080p)")
+    private val scaleLabels = listOf("Auto", "1× Wii", "2× Wii", "3× Wii", "4× Wii")
     private val shaderModes = listOf(
         3 to "Async Skip (Fastest)",
         2 to "Hybrid Ubershaders",
@@ -84,6 +84,7 @@ class KirbyActivity : AppCompatActivity() {
         "CRT_Trinitron" to "CRT Trinitron",
         "CRT_Scanlines_Flat" to "CRT Flat Scanlines",
         "CRT_Consumer_Curved" to "CRT Curved TV",
+        "Star_Glow" to "Star Glow",
         "DreamLand_Vivid" to "Dream Land Vivid",
         "LCD_Handheld" to "Handheld LCD",
         "FXAA" to "FXAA Smooth",
@@ -174,6 +175,11 @@ class KirbyActivity : AppCompatActivity() {
         AfterDirectoryInitializationRunner().runWithLifecycle(this) {
             ready = true
             syncBundledShaders()
+            // Upgrade only the former 31:27 preset; preserve every other aspect selection.
+            if (IntSetting.GFX_ASPECT_RATIO.int == 5 && selectedAspect() == 4) {
+                applyAspect(4)
+                NativeConfig.save(NativeConfig.LAYER_BASE)
+            }
             if (Build.MODEL.equals("Retroid Pocket Classic", ignoreCase = true) &&
                 !prefs.getBoolean("retroid-v6-defaults-configured", false)
             ) {
@@ -519,7 +525,7 @@ class KirbyActivity : AppCompatActivity() {
             )
             renderCurrentScreen(focusDefault = false)
         })
-        postCard.addView(hintText("Includes CRT Trinitron, Flat Scanlines, Curved CRT TV, Dream Land Vivid, and Handheld LCD — or import your own Dolphin .glsl shader."))
+        postCard.addView(hintText("Star Glow adds a soft halo around highlights. Select Off for the original colors."))
         postCard.addView(actionRow("act_import_shader", "Import Custom Shader (.glsl)", "Copy any Dolphin-compatible .glsl shader file into Shaders/ and activate it") {
             shaderPicker.launch(arrayOf("*/*"))
         })
@@ -527,13 +533,13 @@ class KirbyActivity : AppCompatActivity() {
 
         // Resolution & Frame Rate row
         val resCard = sectionCard("Internal Render Resolution")
-        resCard.addView(chipGrid("scale", scaleLabels, if (ready) IntSetting.GFX_EFB_SCALE.int.coerceIn(0, 3) else 1, columns = 4) { idx ->
+        resCard.addView(chipGrid("scale", scaleLabels, if (ready) IntSetting.GFX_EFB_SCALE.int.coerceIn(0, scaleLabels.lastIndex) else 1, columns = 4) { idx ->
             if (!ready) return@chipGrid
             IntSetting.GFX_EFB_SCALE.setInt(NativeConfig.LAYER_BASE, idx)
             NativeConfig.save(NativeConfig.LAYER_BASE)
             renderCurrentScreen(focusDefault = false)
         })
-        resCard.addView(hintText("1× Wii locks 60 FPS on Retroid Pocket Classic. Higher scales suit faster Snapdragon 8/G3 devices."))
+        resCard.addView(hintText("Higher scales render sharper geometry and increase GPU load. The Retroid preset uses 1×."))
         col.addView(resCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
         // Frame Rate / High-Refresh Motion Interpolation
@@ -1179,6 +1185,7 @@ class KirbyActivity : AppCompatActivity() {
 
     private fun selectedAspect(): Int {
         val mode = IntSetting.GFX_ASPECT_RATIO.int
+        if (mode == 7) return 4
         if (mode in 0..3) return mode
         if (mode != 5 || !BooleanSetting.GFX_WIDESCREEN_HACK.boolean) return -1
         val base = NativeConfig.LAYER_BASE
@@ -1198,8 +1205,12 @@ class KirbyActivity : AppCompatActivity() {
         // Kirby hard-letterboxes Wii 4:3 output, so keep Wii in 16:9 to avoid black bars
         // while Perspective zoom (framing.patch) and uniform ultrawide UI handle all ratios cleanly.
         BooleanSetting.SYSCONF_WIDESCREEN.setBoolean(base, true)
-        BooleanSetting.GFX_WIDESCREEN_HACK.setBoolean(base, ratio != null)
-        IntSetting.GFX_ASPECT_RATIO.setInt(base, if (ratio != null) 5 else index)
+        BooleanSetting.GFX_WIDESCREEN_HACK.setBoolean(base, ratio != null && index != 4)
+        IntSetting.GFX_ASPECT_RATIO.setInt(base, when {
+            index == 4 -> 7 // Native panel camera with proportional Wii UI
+            ratio != null -> 5
+            else -> index
+        })
     }
 
     private fun currentPostShaderId(): String = StringSetting.GFX_ENHANCE_POST_SHADER.string.trim()
@@ -1318,6 +1329,10 @@ class KirbyActivity : AppCompatActivity() {
         NativeConfig.setBoolean(base, "Dolphin", "Core", "KirbyHudAspectFix", true)
         NativeConfig.setBoolean(base, "Dolphin", "Core", "CPUThread", true)
         NativeConfig.setBoolean(base, "Dolphin", "Core", "SyncOnSkipIdle", true)
+        // Smaller JIT blocks reduce first-use compilation during Super Abilities.
+        NativeConfig.setBoolean(base, "Dolphin", "Core", "JITFollowBranch", false)
+        NativeConfig.setBoolean(base, "Dolphin", "Core", "OverclockEnable", true)
+        NativeConfig.setFloat(base, "Dolphin", "Core", "Overclock", 1.5f)
         // Audio smoothness (Cubeb AAudio + 140ms cushion + pitch-preserving stretch)
         NativeConfig.setString(base, "Dolphin", "DSP", "Backend", "Cubeb")
         NativeConfig.setBoolean(base, "Dolphin", "DSP", "DSPThread", true)
@@ -1330,7 +1345,7 @@ class KirbyActivity : AppCompatActivity() {
         IntSetting.GFX_EFB_SCALE.setInt(base, 1)
         IntSetting.GFX_MSAA.setInt(base, 1)
         applyAspect(4) // Retroid Classic 1240x1080
-        // Anti-stutter shader & EFB/XFB settings (verified zero-stutter on Retroid Pocket Classic)
+        // Anti-stutter shader & EFB/XFB settings
         IntSetting.GFX_SHADER_COMPILATION_MODE.setInt(base, 3) // Async Skip Drawing
         BooleanSetting.GFX_WAIT_FOR_SHADERS_BEFORE_STARTING.setBoolean(base, true)
         NativeConfig.setBoolean(base, "GFX", "Settings", "ShaderCache", true)

@@ -1,5 +1,48 @@
+diff --git a/Source/Core/VideoCommon/Present.cpp b/Source/Core/VideoCommon/Present.cpp
+index 7c62730..f4a688a 100644
+--- a/Source/Core/VideoCommon/Present.cpp
++++ b/Source/Core/VideoCommon/Present.cpp
+@@ -484,6 +484,11 @@ float Presenter::CalculateDrawAspectRatio(bool allow_stretch) const
+     aspect_mode = AspectMode::Auto;
+ 
+   // If stretch is enabled, we prefer the aspect ratio of the window.
++  if (aspect_mode == AspectMode::KirbyPanel)
++  {
++    return m_backbuffer_height > 0 && m_backbuffer_width > 0 ?
++               static_cast<float>(m_backbuffer_width) / m_backbuffer_height : 16.0f / 9.0f;
++  }
+   if (aspect_mode == AspectMode::Stretch)
+   {
+     resulting_aspect_ratio =
+@@ -657,7 +662,7 @@ std::tuple<float, float> Presenter::ApplyStandardAspectCrop(float width, float h
+     aspect_mode = AspectMode::Auto;
+ 
+   if (!g_ActiveConfig.bCropToAspectRatio || aspect_mode == AspectMode::Stretch ||
+-      aspect_mode == AspectMode::Raw)
++      aspect_mode == AspectMode::Raw || aspect_mode == AspectMode::KirbyPanel)
+   {
+     return {width, height};
+   }
+@@ -708,7 +713,16 @@ void Presenter::UpdateDrawRectangle()
+   // Update aspect ratio hack values
+   // Won't take effect until next frame
+   // Don't know if there is a better place for this code so there isn't a 1 frame delay
+-  if (g_ActiveConfig.bWidescreenHack)
++  if (g_ActiveConfig.aspect_mode == AspectMode::KirbyPanel)
++  {
++    // Preserve the Wii camera's vertical FOV and derive its horizontal FOV from the panel.
++    const auto& vi = Core::System::GetInstance().GetVideoInterface();
++    const float reference = SourceAspectRatioToWidescreen(AdjustAspectRatioForCustomCrop(vi.GetAspectRatio()));
++    g_Config.fAspectRatioHackW = (std::isfinite(reference) && reference > 0.0f ?
++                                     reference : 16.0f / 9.0f) / draw_aspect_ratio;
++    g_Config.fAspectRatioHackH = 1.0f;
++  }
++  else if (g_ActiveConfig.bWidescreenHack)
+   {
+     const auto& vi = Core::System::GetInstance().GetVideoInterface();
+     float source_aspect_ratio = vi.GetAspectRatio();
 diff --git a/Source/Core/VideoCommon/VertexManagerBase.cpp b/Source/Core/VideoCommon/VertexManagerBase.cpp
-index 2bc6d58..a725d4d 100644
+index 2bc6d58..38dfb29 100644
 --- a/Source/Core/VideoCommon/VertexManagerBase.cpp
 +++ b/Source/Core/VideoCommon/VertexManagerBase.cpp
 @@ -3,6 +3,7 @@
@@ -18,15 +61,29 @@ index 2bc6d58..a725d4d 100644
  #include "Core/DolphinAnalytics.h"
  #include "Core/HW/SystemTimers.h"
  #include "Core/System.h"
-@@ -78,6 +80,53 @@ constexpr Common::EnumMap<PrimitiveType, Primitive::GX_DRAW_POINTS> primitive_fr
+@@ -32,6 +34,7 @@
+ #include "VideoCommon/NativeVertexFormat.h"
+ #include "VideoCommon/OpcodeDecoding.h"
+ #include "VideoCommon/PerfQueryBase.h"
++#include "VideoCommon/Present.h"
+ #include "VideoCommon/PixelShaderGen.h"
+ #include "VideoCommon/PixelShaderManager.h"
+ #include "VideoCommon/Statistics.h"
+@@ -78,6 +81,57 @@ constexpr Common::EnumMap<PrimitiveType, Primitive::GX_DRAW_POINTS> primitive_fr
  // Just in case any game decides to take this into account, we do both these
  // tests with a large amount of slop.
  
 +// Detect full-frame orthographic passes (clears, fades, sky backdrops) so they
 +// continue to cover the entire ultrawide frame while all 2D UI, dialogue boxes,
 +// pause menus, and HUD draws scale uniformly without splitting multi-quad widgets.
-+static bool IsKirbyFullscreenOrthoQuad(const PortableVertexDeclaration& format,
-+                                       bool full_width_only = false)
++struct KirbyDrawBounds
++{
++  float left, right, bottom, top;
++  bool FullWidth() const { return right - left >= 1.96f; }
++  bool Fullscreen() const { return FullWidth() && top - bottom >= 1.96f; }
++};
++
++static KirbyDrawBounds GetKirbyDrawBounds(const PortableVertexDeclaration& format)
 +{
 +  const auto& projection = xfmem.projection.rawProjection;
 +  std::array<float, 3> x{};
@@ -45,22 +102,20 @@ index 2bc6d58..a725d4d 100644
 +                            matrix[6] * z + matrix[7]) +
 +           projection[3];
 +    if (!std::isfinite(x[i]) || !std::isfinite(y[i]))
-+      return true;
++      return {-1, 1, -1, 1};
 +  }
 +
 +  const auto [x0, x1] = std::minmax_element(x.begin(), x.end());
 +  const auto [y0, y1] = std::minmax_element(y.begin(), y.end());
-+  if (full_width_only)
-+    return (*x1 - *x0) >= 1.96f;
-+  return (*x1 - *x0) >= 1.96f && (*y1 - *y0) >= 1.96f;
++  return {*x0, *x1, *y0, *y1};
 +}
 +
-+static void SetKirbyUiProjection(VertexShaderManager& shader, float sx, float sy)
++static void SetKirbyUiProjection(VertexShaderManager& shader, float sx, float sy, float tx = 0, float ty = 0)
 +{
 +  const auto& original = xfmem.projection.rawProjection;
 +  auto& matrix = shader.constants.projection;
-+  const float4 row_x{original[0] * sx, 0.0f, 0.0f, original[1] * sx};
-+  const float4 row_y{0.0f, original[2] * sy, 0.0f, original[3] * sy};
++  const float4 row_x{original[0] * sx, 0.0f, 0.0f, original[1] * sx + tx};
++  const float4 row_y{0.0f, original[2] * sy, 0.0f, original[3] * sy + ty};
 +  if (matrix[0] != row_x || matrix[1] != row_y)
 +  {
 +    matrix[0] = row_x;
@@ -72,37 +127,82 @@ index 2bc6d58..a725d4d 100644
  static float CalculateProjectionViewportRatio(const Projection::Raw& projection,
                                                const Viewport& viewport)
  {
-@@ -562,6 +611,8 @@ void VertexManagerBase::Flush()
+@@ -562,6 +616,9 @@ void VertexManagerBase::Flush()
    std::vector<std::string> texture_names;
    Common::SmallVector<u32, 8> texture_units;
    std::array<SamplerState, 8> samplers;
 +  bool sampled_framebuffer_copy = false;
 +  bool has_texture = false;
++  u64 first_texture_hash = 0;
    if (!m_cull_all)
    {
      if (!g_ActiveConfig.bGraphicMods)
-@@ -571,6 +622,8 @@ void VertexManagerBase::Flush()
+@@ -571,6 +628,10 @@ void VertexManagerBase::Flush()
          const auto cache_entry = g_texture_cache->Load(i);
          if (!cache_entry)
            continue;
++        if (i == 0)
++          first_texture_hash = cache_entry->base_hash;
 +        has_texture = true;
 +        sampled_framebuffer_copy |= cache_entry->IsCopy();
          const float custom_tex_scale = cache_entry->GetWidth() / float(cache_entry->native_width);
          samplers[i] = TextureCacheBase::GetSamplerState(
              i, custom_tex_scale, cache_entry->is_custom_tex, cache_entry->has_arbitrary_mips);
-@@ -583,6 +636,7 @@ void VertexManagerBase::Flush()
+@@ -583,6 +644,10 @@ void VertexManagerBase::Flush()
          const auto cache_entry = g_texture_cache->Load(i);
          if (cache_entry)
          {
++          if (i == 0)
++            first_texture_hash = cache_entry->base_hash;
++          has_texture = true;
 +          sampled_framebuffer_copy |= cache_entry->IsCopy();
            if (!Common::Contains(texture_names, cache_entry->texture_info_name))
            {
              texture_names.push_back(cache_entry->texture_info_name);
-@@ -597,6 +651,25 @@ void VertexManagerBase::Flush()
+@@ -597,6 +662,64 @@ void VertexManagerBase::Flush()
      }
    }
    vertex_shader_manager.SetConstants(texture_names, xf_state_manager);
-+  if (!m_cull_all && g_ActiveConfig.bWidescreenHack && !g_ActiveConfig.bGraphicMods &&
++  if (!m_cull_all && g_ActiveConfig.aspect_mode == AspectMode::KirbyPanel &&
++      xfmem.projection.type == ProjectionType::Orthographic)
++  {
++    // The camera has already corrected framebuffer copies. Fit native 2D widgets
++    // together in Wii coordinates so portraits, text, and multipart bars share a scale.
++    const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
++    const float camera_x = g_ActiveConfig.fAspectRatioHackW;
++    const auto bounds = GetKirbyDrawBounds(format);
++    const bool fullscreen = bounds.Fullscreen();
++    float sx = 1.0f, sy = 1.0f;
++    if (!sampled_framebuffer_copy && camera_x > 0.0f && (has_texture || !fullscreen))
++    {
++      // Cover for full-panel artwork, contain for HUD/dialogue. Both are uniform in pixels.
++      sx = fullscreen ? std::max(1.0f, camera_x) : std::min(1.0f, camera_x);
++      sy = sx / camera_x;
++    }
++    // SUKE01 uses the same layout projection for prompts, menus and the HUD.
++    // Identify the start of a gameplay HUD group by its panel or counter texture,
++    // then translate its text, borders and meter fills as a unit.
++    const int frame = g_presenter->FrameCount();
++    const bool left_widget = bounds.right < 0.15f && !fullscreen && !sampled_framebuffer_copy;
++    const bool lower = left_widget && bounds.top < -0.30f;
++    const bool upper = left_widget && bounds.bottom > 0.30f;
++    if ((lower && (first_texture_hash == 0x4c5816b5aaa8f415ULL ||
++                   first_texture_hash == 0x692986c51926fae6ULL)) ||
++        (upper && (first_texture_hash == 0xc456cfc8735944a8ULL ||
++                   first_texture_hash == 0xb9446eca4eeb60f6ULL)))
++      m_kirby_hud_frame = frame;
++    else if (!lower && !upper)
++      m_kirby_hud_frame = -1;
++
++    float tx = 0, ty = 0;
++    if (m_kirby_hud_frame == frame && (upper || lower))
++    {
++      tx = sx - 1.0f;
++      ty = upper ? 1.0f - sy : sy - 1.0f;
++    }
++    SetKirbyUiProjection(vertex_shader_manager, sx, sy, tx, ty);
++  }
++  else if (!m_cull_all && g_ActiveConfig.bWidescreenHack && !g_ActiveConfig.bGraphicMods &&
 +      g_ActiveConfig.aspect_mode == AspectMode::CustomStretch &&
 +      xfmem.projection.type == ProjectionType::Orthographic &&
 +      g_ActiveConfig.fAspectRatioHackW < 0.99f &&
@@ -114,16 +214,28 @@ index 2bc6d58..a725d4d 100644
 +    // keep all 2D orthographic draws uniform 1.0x so cinematics, transitions, menus,
 +    // and dialogue boxes fill the panel with zero black bars or split lines.
 +    const auto& format = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
-+    const bool is_fullwidth_bar =
-+        !has_texture && IsKirbyFullscreenOrthoQuad(format, /*full_width_only=*/true);
++    const auto bounds = GetKirbyDrawBounds(format);
++    const bool is_fullwidth_bar = !has_texture && bounds.FullWidth();
 +    const bool fit =
-+        !sampled_framebuffer_copy && !is_fullwidth_bar && !IsKirbyFullscreenOrthoQuad(format);
++        !sampled_framebuffer_copy && !is_fullwidth_bar && !bounds.Fullscreen();
 +    SetKirbyUiProjection(vertex_shader_manager, fit ? g_ActiveConfig.fAspectRatioHackW : 1.0f,
 +                         1.0f);
 +  }
    if (!bpmem.genMode.zfreeze)
    {
      // Must be done after VertexShaderManager::SetConstants()
+diff --git a/Source/Core/VideoCommon/VertexManagerBase.h b/Source/Core/VideoCommon/VertexManagerBase.h
+index 715dbee..3e2236b 100644
+--- a/Source/Core/VideoCommon/VertexManagerBase.h
++++ b/Source/Core/VideoCommon/VertexManagerBase.h
+@@ -241,6 +241,7 @@ private:
+   FlushStatistics m_flush_statistics = {};
+ 
+   // CPU access tracking
++  int m_kirby_hud_frame = -1;
+   u32 m_draw_counter = 0;
+   u32 m_last_efb_copy_draw_counter = 0;
+   bool m_unflushed_efb_copy = false;
 diff --git a/Source/Core/VideoCommon/VertexShaderManager.cpp b/Source/Core/VideoCommon/VertexShaderManager.cpp
 index 6d69803..bfcc3d0 100644
 --- a/Source/Core/VideoCommon/VertexShaderManager.cpp
@@ -163,3 +275,15 @@ index 6d69803..bfcc3d0 100644
      m_projection_matrix[7] = 0.0f;
  
      m_projection_matrix[8] = 0.0f;
+diff --git a/Source/Core/VideoCommon/VideoConfig.h b/Source/Core/VideoCommon/VideoConfig.h
+index ec06f4a..b1510c5 100644
+--- a/Source/Core/VideoCommon/VideoConfig.h
++++ b/Source/Core/VideoCommon/VideoConfig.h
+@@ -28,6 +28,7 @@ enum class AspectMode : int
+   Custom,         // Forced relative custom AR
+   CustomStretch,  // Forced absolute custom AR
+   Raw,            // Forced squared pixels
++  KirbyPanel,     // Camera and UI authored against separate panel and Wii aspect ratios
+ };
+ 
+ enum class StereoMode : int

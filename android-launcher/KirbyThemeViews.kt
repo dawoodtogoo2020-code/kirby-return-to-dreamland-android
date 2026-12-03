@@ -309,23 +309,24 @@ class AspectPreviewView(context: Context) : View(context) {
         canvas.drawRoundRect(bezel, 16f * d, 16f * d, paint)
         paint.style = Paint.Style.FILL
 
-        // Miniature Retroid/handheld screen box on the left (aspect 31:27 = 1.148)
+        val metrics = resources.displayMetrics
+        val panelAspect = maxOf(metrics.widthPixels, metrics.heightPixels).toFloat() /
+            minOf(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
         val pad = 14f * d
-        val maxH = h - pad * 2f
-        val screenH = maxH
-        val screenW = min(screenH * (31f / 27f), w * 0.44f)
+        val screenW = min((h - pad * 2f) * panelAspect, w * 0.44f)
+        val screenH = screenW / panelAspect
         screen.set(pad, (h - screenH) * 0.5f, pad + screenW, (h + screenH) * 0.5f)
 
         paint.color = 0xFF070912.toInt()
         canvas.drawRoundRect(screen, 10f * d, 10f * d, paint)
 
-        // Compute game draw rect inside miniature 31:27 panel
+        // Compute game draw rect inside the miniature panel
         val targetAr = when (aspectIndex) {
             0 -> 16f / 9f      // Original (Wii 16:9)
             1 -> 16f / 9f      // 16:9
             2 -> 4f / 3f       // 4:3
             3 -> screenW / screenH // Stretch
-            4 -> 31f / 27f     // Retroid Classic native
+            4 -> panelAspect    // Native panel camera
             5 -> 21f / 9f      // Ultrawide
             6 -> 32f / 9f      // Super ultrawide
             else -> 16f / 9f
@@ -391,20 +392,19 @@ class AspectPreviewView(context: Context) : View(context) {
         canvas.drawOval(kx + kr * 0.34f * stretchX, ky + kr * 0.04f, kx + kr * 0.62f * stretchX, ky + kr * 0.22f, paint)
 
         // Top-left HUD circles & bottom-left HP pill (shows HUD aspect fix live!)
-        val hudStretchY = if (aspectIndex == 4 && !hudFixEnabled) 1.48f else 1f
         val hr = min(gw, gh) * 0.045f
         paint.color = 0xFFEFF6FF.toInt()
         for (i in 0..2) {
             val hx = game.left + gw * 0.10f + i * hr * 2.4f
             val hy = game.top + gh * 0.11f
-            canvas.drawOval(hx - hr, hy - hr * hudStretchY, hx + hr, hy + hr * hudStretchY, paint)
+            canvas.drawOval(hx - hr, hy - hr, hx + hr, hy + hr, paint)
         }
         paint.color = 0xFFFF6BA9.toInt()
         canvas.drawOval(
             game.left + gw * 0.07f,
-            game.bottom - gh * 0.16f - hr * hudStretchY,
+            game.bottom - gh * 0.16f - hr,
             game.left + gw * 0.07f + hr * 2.3f,
-            game.bottom - gh * 0.16f + hr * hudStretchY,
+            game.bottom - gh * 0.16f + hr,
             paint
         )
         paint.color = 0xFF2CE6E6.toInt()
@@ -441,7 +441,7 @@ class AspectPreviewView(context: Context) : View(context) {
             1 -> "16:9 Widescreen"
             2 -> "4:3 Classic"
             3 -> "Stretch to Screen"
-            4 -> "Retroid Classic · 1240×1080"
+            4 -> "Native panel camera"
             5 -> "Ultrawide · 21:9"
             6 -> "Super Ultrawide · 32:9"
             else -> "Custom"
@@ -454,7 +454,7 @@ class AspectPreviewView(context: Context) : View(context) {
             else -> "Standard 16:9 Wii framing"
         }
         val desc2 = when (aspectIndex) {
-            4 -> "Zero gray sky · Intact dialogue & Pause UI"
+            4 -> "Proportional HUD and dialogue"
             5, 6 -> if (hudFixEnabled) "Uniform 16:9 UI safe zone · Zero tearing" else "UI stretches across full width"
             else -> "Exact native Wii projection"
         }
